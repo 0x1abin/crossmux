@@ -934,7 +934,13 @@ void setup() {
 
   bool recoveryFirmwareMode = false;
 #if !FREEINK_DEVICE_PAPERMONO && !FREEINK_DEVICE_PICCO
-  if (wakeupReason == HalGPIO::WakeupReason::PowerButton) {
+  const bool powerButtonWake = wakeupReason == HalGPIO::WakeupReason::PowerButton;
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  const bool checkRecoveryKey = powerButtonWake && !gpio.isStandbyResume();
+#else
+  const bool checkRecoveryKey = powerButtonWake;
+#endif
+  if (checkRecoveryKey) {
     const unsigned long settleStart = millis();
     while (millis() - settleStart < 500) {
       gpio.update();

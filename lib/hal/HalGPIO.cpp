@@ -534,6 +534,8 @@ HalGPIO::WakeupReason HalGPIO::getWakeupReason() const {
 }
 
 #if FREEINK_DEVICE_METALIO_EINK4_PLUS
+bool HalGPIO::isStandbyResume() const { return resumedFromStandby; }
+
 void HalGPIO::restartFromStandby() const {
   standbyWakeMarker = kStandbyWakeMagic;
   esp_restart();
