@@ -31,6 +31,12 @@ The CrossMux submodule pins the reviewed FreeInk SDK revision.
   settings and a 10% duty cap. The S31 runs at 320 MHz to feed the EPDiy line
   queues. Power-off pulses the expander and falls back to GPIO2 deep sleep.
   The fallback checks the power key before accepting an expander wake.
+- With **Power button → Short click → Sleep**, sleep instead keeps the
+  expander powered and arms low-level GPIO2 wake in light sleep. CrossMux
+  samples the power key on P1.7 immediately after wake. Other expander
+  interrupts return to sleep. An accepted press restarts into the normal wake
+  path to reopen storage and restore the reader. If standby cannot be
+  entered, the reader uses the existing power-off sequence.
 - SDMMC stays at 1-bit/20 MHz because the previous same-model 4-bit write
   tests failed. S31 Wi-Fi station startup disables modem sleep and limits
   protocols to 802.11b/g/n. The board caps transmit power at 15 dBm.

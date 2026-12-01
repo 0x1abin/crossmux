@@ -223,7 +223,8 @@ void HalPowerManager::setPowerSaving(bool enabled) {
 #endif
 }
 
-void HalPowerManager::startDeepSleep(HalGPIO& gpio, const bool wakeOnHeldButton) const {
+void HalPowerManager::startDeepSleep(HalGPIO& gpio, const bool wakeOnHeldButton,
+                                     [[maybe_unused]] const bool allowShortPressWake) const {
   // Frontlight and touch may share I2C; turn the light off before releasing it.
   Frontlight.setOn(false);
 #if FREEINK_DEVICE_WAVESHARE_EPAPER_397
@@ -287,8 +288,39 @@ void HalPowerManager::startDeepSleep(HalGPIO& gpio, const bool wakeOnHeldButton)
   // guarantees that ordering).
   gpio.prepareForDeepSleep();
 #if FREEINK_DEVICE_METALIO_EINK4_PLUS
-  Frontlight.setOn(false);
-  freeink::metalioplus::powerOff();
+  using namespace freeink::metalioplus;
+  if (allowShortPressWake) {
+    // The power switch requires a hold after cutting the rails. Keep the
+    // expander powered in standby and sample P1.7 immediately on GPIO2 wake.
+    constexpr uint64_t wakeMask = 1ULL << EXPANDER_INT_GPIO;
+    constexpr uint16_t powerKeyMask = 1u << PIN_POWER_KEY;
+    if (prepareKeyWake() && esp_sleep_enable_ext1_wakeup_io(wakeMask, ESP_EXT1_WAKEUP_ANY_LOW) == ESP_OK) {
+      LOG_DBG("PWR", "Entering Metalio Plus standby");
+      unsigned rejectedSleeps = 0;
+      for (;;) {
+        const auto result = esp_light_sleep_start();
+        uint16_t inputs = 0;
+        if (!readInputs(inputs)) break;
+        if ((inputs & powerKeyMask) == 0) {
+          // Reuse the normal wake boot to reopen storage and restore the reader.
+          gpio.restartFromStandby();
+        }
+        // A shared interrupt can clear before sleep starts. Try again once the
+        // line is idle, but do not spin on an asserted line or failed sleep.
+        if (digitalRead(EXPANDER_INT_GPIO) == LOW) break;
+        if (result == ESP_OK) {
+          rejectedSleeps = 0;
+        } else if (result == ESP_ERR_SLEEP_REJECT && ++rejectedSleeps < 3) {
+          delay(10);
+        } else {
+          break;
+        }
+      }
+      esp_sleep_disable_ext1_wakeup_io(wakeMask);
+    }
+    LOG_ERR("PWR", "Metalio Plus standby unavailable; falling back to power off");
+  }
+  powerOff();
   constexpr auto wakePin = freeink::metalioplus::EXPANDER_INT_GPIO;
   if (esp_sleep_is_valid_wakeup_gpio(wakePin) && freeink::metalioplus::prepareKeyWake()) {
     freeink::PowerManager::armWakeOnPins(1ULL << wakePin);
