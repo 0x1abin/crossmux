@@ -15,8 +15,10 @@ The CrossMux submodule pins the reviewed FreeInk SDK revision.
   The battery glyph and percentage share the scaled text metrics.
 - Sleep images use the original Read Pico layout in native pixels. The Plus
   skips the intermediate sleep popup and separate white refresh before
-  drawing the sleep image. The display driver still cleans the final image.
-  Quick Resume and transparent overlays retain the previous frame.
+  drawing the sleep image. Once an every-pixel refresh has painted the sleep
+  image, the driver parks the panel without drawing it again. Quick Resume
+  and transparent overlays retain the previous frame. Quick Resume paints
+  the page and its moon icon in the same every-pixel pass.
 - Fast uses the reinforced GC16 waveform. Half drives all pixels and Full
   cleans before the redraw. Native gray transactions borrow the EPDiy front
   buffer, even pixel in the low nibble, 0 black and 15 white. The reader and

@@ -1030,6 +1030,11 @@ void SleepActivity::renderCoverSleepScreen() const {
 void SleepActivity::renderLastScreenSleepScreen() const {
   const auto pageHeight = renderer.getScreenHeight();
   renderer.drawImage(MoonIcon, 0, pageHeight - MOONICON_HEIGHT, MOONICON_WIDTH, MOONICON_HEIGHT);
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  // Drive the retained page and moon together so the display driver can park
+  // immediately instead of reinforcing a partial update as it goes to sleep.
+  renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+#else
   // Only the moon differs from the displayed frame, so a differential FAST
   // update adds it without the flashing clean pass (which sweeps the panel
   // through the inverse — a full white flash on a night-mode page).
@@ -1038,6 +1043,7 @@ void SleepActivity::renderLastScreenSleepScreen() const {
   } else {
     renderer.displayBuffer(HalDisplay::FAST_REFRESH);
   }
+#endif
 }
 
 void SleepActivity::renderBlankSleepScreen() const {
