@@ -13,9 +13,10 @@ The CrossMux submodule pins the reviewed FreeInk SDK revision.
   8-bit LCD bus and Plus-specific bezel insets. Inx uses the native high-DPI
   layout. The other themes use the upstream 1.5× UI scale, as on Read Pico.
   The battery glyph and percentage share the scaled text metrics.
-- Sleep images use the original Read Pico layout in native pixels. The panel
-  gets a full white refresh before a replacement image. Quick Resume and
-  transparent overlays retain the previous frame.
+- Sleep images use the original Read Pico layout in native pixels. The Plus
+  skips the intermediate sleep popup and separate white refresh before
+  drawing the sleep image. The display driver still cleans the final image.
+  Quick Resume and transparent overlays retain the previous frame.
 - Fast uses the reinforced GC16 waveform. Half drives all pixels and Full
   cleans before the redraw. Native gray transactions borrow the EPDiy front
   buffer, even pixel in the low nibble, 0 black and 15 white. The reader and
