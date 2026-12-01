@@ -23,7 +23,6 @@
 #include <TrustedTime.h>
 #include <VectorFontSupport.h>
 #include <WiFi.h>
-#include <XteinkDetect.h>
 #if FREEINK_CAP_TOUCH
 #include <esp_sntp.h>
 #endif
@@ -654,16 +653,6 @@ void enterDeepSleep(bool fromTimeout = false) {
 }
 
 bool setupDisplayAndFonts(bool seamless = false, bool logSdFontLoadHeap = false) {
-#if FREEINK_DEVICE_X4PRO
-  // X4 Pro batches use SSD1677 or UC81xx. Resolve the controller before
-  // display.begin(); C3 X3/X4 already do this once in HalGPIO::begin().
-  static bool controllerResolved = false;
-  if (!controllerResolved) {
-    controllerResolved = true;
-    freeink::applyXteinkDisplayController();
-  }
-#endif
-
   display.begin(seamless);
 #if FREEINK_DEVICE_READPICO
   // Read Pico step 4 of 5 (see the boot-order note in setup()): the panel has

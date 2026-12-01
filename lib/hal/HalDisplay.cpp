@@ -4,8 +4,11 @@
 #if FREEINK_DEVICE_READPICO
 #include <BoardReadPico.h>
 #endif
-#if FREEINK_DEVICE_READPICO || FREEINK_DEVICE_METALIO_EINK4_PLUS
+#if FREEINK_DEVICE_READPICO || FREEINK_DEVICE_METALIO_EINK4_PLUS || FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC
 #include <Logging.h>
+#endif
+#if FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC
+#include <XteinkDetect.h>
 #endif
 
 // Global HalDisplay instance
@@ -45,6 +48,17 @@ void HalDisplay::begin(bool seamless) {
 #endif
 #if FREEINK_DEVICE_MURPHY_M4
   einkDisplay.setMurphyM4Batch(gpio.murphyM4Batch());
+#endif
+#if FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC
+  // Resolve the controller once before FreeInk selects a driver and starts SPI.
+  static bool controllerResolved = false;
+  if (!controllerResolved) {
+    controllerResolved = true;
+    const bool ultraChipDetected = freeink::applyXteinkDisplayController();
+    if (FREEINK_DEVICE_X4CLASSIC && ultraChipDetected) {
+      LOG_DBG("MAIN", "Panel controller: UltraChip UC81xx variant detected");
+    }
+  }
 #endif
 
   einkDisplay.begin();
