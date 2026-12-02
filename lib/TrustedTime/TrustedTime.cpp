@@ -28,6 +28,14 @@ constexpr int64_t MAX_VALID_EPOCH = 4102444800LL;
 constexpr int64_t MAX_RTC_LEAD_SECS = 31536000LL;
 // NVS wear guard: only rewrite the floor when it moved by at least this much.
 constexpr int64_t MIN_ADVANCE_SECS = 60;
+// A floor more than this far ahead of the battery-backed RTC is suspect: the
+// floor is written from the system clock, so a clock that was once ahead can
+// leave a future floor behind. Five minutes also tolerates ordinary RTC drift
+// and the second-resolution reads at boot.
+constexpr int64_t MAX_FLOOR_LEAD_SECS = 300;
+// How closely the persisted system clock has to agree with the floor before it
+// can corroborate that the floor, rather than the RTC, is the corrupted side.
+constexpr int64_t FLOOR_SKEW_SECS = 300;
 
 constexpr const char* PREFS_NAMESPACE = "cptime";
 constexpr const char* PREFS_KEY = "floor";
@@ -83,7 +91,10 @@ void init() {
   if (floor < MIN_VALID_EPOCH) return;
   raiseFloor(floor);
   const int64_t sysNow = static_cast<int64_t>(time(nullptr));
-  if (sysNow < floor) {
+  // Only seed an invalid clock. A valid clock that is merely behind the floor
+  // can be correct (for example the RTC was restored at boot), and forcing it
+  // forward would turn a stale floor into a persistent future clock.
+  if (sysNow < MIN_VALID_EPOCH) {
 #if defined(ARDUINO_ARCH_ESP32)
     // Only run on real ESP32 hardware, simulator does NOT have settimeofday
     timeval tv = {static_cast<time_t>(floor), 0};
@@ -116,12 +127,21 @@ void adopt(const int64_t epoch) {
   // wins, and only inside the supported window.
   const int64_t now = static_cast<int64_t>(time(nullptr));
   const bool nowPlausible = now >= MIN_VALID_EPOCH && now <= MAX_VALID_EPOCH;
-  const int64_t candidate = nowPlausible && now > epoch ? now : epoch;
+  const bool systemAgreesWithFloor =
+      nowPlausible && (now > stored ? now - stored : stored - now) <= FLOOR_SKEW_SECS;
+  // Only a persisted system clock that agrees with the floor identifies a
+  // poisoned pair. A cold boot with an invalid system clock and a lagging RTC
+  // must keep the floor: it is the anti-rollback lower bound for loans. A valid
+  // system clock that agrees with the RTC but not the floor is a lagging RTC,
+  // not a corrupted floor.
+  const bool repairFloor = stored >= MIN_VALID_EPOCH && stored - epoch > MAX_FLOOR_LEAD_SECS &&
+                           systemAgreesWithFloor;
+  const int64_t candidate = repairFloor ? epoch : (nowPlausible && now > epoch ? now : epoch);
   if (candidate < raiseFloor(0)) return;  // never rewind below a time we already trust
   raiseFloor(candidate);
   timeval tv = {static_cast<time_t>(candidate), 0};
   settimeofday(&tv, nullptr);
-  if (candidate - readFloor() >= MIN_ADVANCE_SECS) writeFloor(candidate);
+  if (repairFloor || candidate - readFloor() >= MIN_ADVANCE_SECS) writeFloor(candidate);
 }
 
 void startSync() {
