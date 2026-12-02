@@ -144,6 +144,9 @@ class ActivityManager {
   void goToPlugins();
   void goToReader(std::string path, bool allowFastInitialRefresh = false);
   void goToSleep(bool fromTimeout = false);
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  bool canRetainForStandby() const;
+#endif
   void goToBoot();
   bool goToPostOtaBoot(bool allowAutoPreload);
   void goToFullScreenMessage(std::string message, EpdFontFamily::Style style = EpdFontFamily::REGULAR);

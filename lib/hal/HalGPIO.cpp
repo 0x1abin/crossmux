@@ -17,7 +17,9 @@
 #include <SPI.h>
 #include <XteinkDetect.h>
 #include <driver/gpio.h>
+#include <esp_attr.h>
 #include <esp_sleep.h>
+#include <esp_system.h>
 
 #include "Waveshare397Power.h"
 
@@ -35,6 +37,14 @@
 
 // Global HalGPIO instance
 HalGPIO gpio;
+
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+namespace {
+constexpr uint32_t kStandbyWakeMagic = 0x4D345057;
+RTC_NOINIT_ATTR uint32_t standbyWakeMarker;
+bool resumedFromStandby = false;
+}  // namespace
+#endif
 
 #if FREEINK_DEVICE_READPICO
 // --- Read Pico input model ---------------------------------------------------
@@ -185,6 +195,9 @@ freeink::MurphyM4Batch loadMurphyM4Batch() {
 
 void HalGPIO::begin() {
 #if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  resumedFromStandby = esp_reset_reason() == ESP_RST_SW && standbyWakeMarker == kStandbyWakeMagic;
+  standbyWakeMarker = 0;
+  if (resumedFromStandby) LOG_DBG("PWR", "Woke from Metalio Plus standby by power tap");
   if (!freeink::metalioplus::ensureBooted()) {
     LOG_ERR("HW", "Metalio Plus expander initialization failed");
   } else if (esp_reset_reason() == ESP_RST_DEEPSLEEP && !freeink::metalioplus::powerKeyHeld()) {
@@ -504,6 +517,7 @@ HalGPIO::WakeupReason HalGPIO::getWakeupReason() const {
     return WakeupReason::PowerButton;
   }
 #if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (resumedFromStandby) return WakeupReason::PowerButton;
   if (wakeupCause == ESP_SLEEP_WAKEUP_UNDEFINED && resetReason == ESP_RST_POWERON) return WakeupReason::PowerButton;
 #endif
   if (wakeupCause == ESP_SLEEP_WAKEUP_UNDEFINED && resetReason == ESP_RST_POWERON && !usbConnected &&
@@ -518,3 +532,19 @@ HalGPIO::WakeupReason HalGPIO::getWakeupReason() const {
   }
   return WakeupReason::Other;
 }
+
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+bool HalGPIO::isStandbyResume() const { return resumedFromStandby; }
+
+void HalGPIO::restartFromStandby() const {
+  standbyWakeMarker = kStandbyWakeMagic;
+  esp_restart();
+}
+
+void HalGPIO::pauseStandbyTouch() { inputMgr.endBufferedTouch(); }
+
+void HalGPIO::resumeStandbyTouch() {
+  if (!inputMgr.beginBufferedTouch()) LOG_ERR("GPIO", "Touch sampler unavailable after standby");
+  inputMgr.discardBufferedTouch();
+}
+#endif

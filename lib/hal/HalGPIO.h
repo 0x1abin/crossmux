@@ -169,6 +169,12 @@ class HalGPIO {
   enum class WakeupReason { PowerButton, AfterFlash, AfterUSBPower, Other };
 
   WakeupReason getWakeupReason() const;
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  bool isStandbyResume() const;
+  [[noreturn]] void restartFromStandby() const;
+  void pauseStandbyTouch();
+  void resumeStandbyTouch();
+#endif
 
   // Button indices
   static constexpr uint8_t BTN_BACK = 0;

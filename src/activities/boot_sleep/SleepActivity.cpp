@@ -546,6 +546,7 @@ bool selectRandomSleepFile(const char* firstDirPath, const char* secondDirPath, 
   return true;
 }
 
+#if !FREEINK_DEVICE_METALIO_EINK4_PLUS
 bool drawSleepPopupPreservingFrame(GfxRenderer& renderer) {
   const GfxRenderer::PixelScope themed(renderer, GfxRenderer::PixelSpace::Theme);
   const auto& metrics = UITheme::getInstance().getMetrics();
@@ -574,6 +575,7 @@ bool drawSleepPopupPreservingFrame(GfxRenderer& renderer) {
   }
   return true;
 }
+#endif
 
 void releaseSdFontCachesForDecode(const GfxRenderer& renderer) {
   if (auto* fcm = renderer.getFontCacheManager()) {
@@ -624,6 +626,7 @@ void SleepActivity::onEnter() {
     // output-level inversion first so the retained content keeps its visible
     // polarity after the display driver returns to normal.
     if (frameWasInverted) renderer.invertScreen();
+#if !FREEINK_DEVICE_METALIO_EINK4_PLUS
     if (APP_STATE.lastSleepFromReader) {
       ReaderUtils::applyOrientation(renderer, SETTINGS.orientation);
     }
@@ -631,6 +634,7 @@ void SleepActivity::onEnter() {
     if (APP_STATE.lastSleepFromReader) {
       renderer.setOrientation(GfxRenderer::Orientation::Portrait);
     }
+#endif
     releaseSdFontCachesForDecode(renderer);
     if (sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::COVER_TRANSPARENT) {
       return renderCoverSleepScreen();
@@ -638,17 +642,19 @@ void SleepActivity::onEnter() {
     return renderTransparentCustomSleepScreen();
   }
 
+#if !FREEINK_DEVICE_METALIO_EINK4_PLUS
   {
     const GfxRenderer::PixelScope themed(renderer, GfxRenderer::PixelSpace::Theme);
     if (APP_STATE.lastSleepFromReader) ReaderUtils::applyOrientation(renderer, SETTINGS.orientation);
     GUI.drawPopup(renderer, tr(STR_ENTERING_SLEEP));
     if (APP_STATE.lastSleepFromReader) renderer.setOrientation(GfxRenderer::Orientation::Portrait);
   }
+#endif
 
   // Wash the panel white with the full waveform before painting a replacement
   // sleep image. The usual half-refresh can retain ink from the previous page.
   // Modes that retain the previous frame have already returned.
-#if FREEINK_DEVICE_READPICO || FREEINK_DEVICE_METALIO_EINK4_PLUS
+#if FREEINK_DEVICE_READPICO
   renderer.clearScreen();
   renderer.displayBuffer(HalDisplay::FULL_REFRESH);
 #endif
@@ -1024,6 +1030,11 @@ void SleepActivity::renderCoverSleepScreen() const {
 void SleepActivity::renderLastScreenSleepScreen() const {
   const auto pageHeight = renderer.getScreenHeight();
   renderer.drawImage(MoonIcon, 0, pageHeight - MOONICON_HEIGHT, MOONICON_WIDTH, MOONICON_HEIGHT);
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  // Drive the retained page and moon together so the display driver can park
+  // immediately instead of reinforcing a partial update as it goes to sleep.
+  renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+#else
   // Only the moon differs from the displayed frame, so a differential FAST
   // update adds it without the flashing clean pass (which sweeps the panel
   // through the inverse — a full white flash on a night-mode page).
@@ -1032,6 +1043,7 @@ void SleepActivity::renderLastScreenSleepScreen() const {
   } else {
     renderer.displayBuffer(HalDisplay::FAST_REFRESH);
   }
+#endif
 }
 
 void SleepActivity::renderBlankSleepScreen() const {

@@ -13,9 +13,13 @@ The CrossMux submodule pins the reviewed FreeInk SDK revision.
   8-bit LCD bus and Plus-specific bezel insets. Inx uses the native high-DPI
   layout. The other themes use the upstream 1.5× UI scale, as on Read Pico.
   The battery glyph and percentage share the scaled text metrics.
-- Sleep images use the original Read Pico layout in native pixels. The panel
-  gets a full white refresh before a replacement image. Quick Resume and
-  transparent overlays retain the previous frame.
+- Sleep images use the original Read Pico layout in native pixels. The Plus
+  skips the intermediate sleep popup and separate white refresh before
+  drawing the sleep image. Once an every-pixel refresh has painted the sleep
+  image, the driver parks the panel without drawing it again. In retained
+  standby, Quick Resume leaves the current page visible with no repaint.
+  When using a separate sleep image, wake repaints the retained activity.
+  Panel initialization does not refresh the glass before its first draw.
 - Fast uses the reinforced GC16 waveform. Half drives all pixels and Full
   cleans before the redraw. Native gray transactions borrow the EPDiy front
   buffer, even pixel in the low nibble, 0 black and 15 white. The reader and
@@ -31,6 +35,16 @@ The CrossMux submodule pins the reviewed FreeInk SDK revision.
   settings and a 10% duty cap. The S31 runs at 320 MHz to feed the EPDiy line
   queues. Power-off pulses the expander and falls back to GPIO2 deep sleep.
   The fallback checks the power key before accepting an expander wake.
+- With **Power button → Short click → Sleep**, an idle Home, main tab or reader
+  screen can enter light standby. The current activity, layout and mounted
+  storage stay in memory while touch sampling, rendering and radios pause.
+  CrossMux samples P1.7 on GPIO2 wake and resumes the same activity in place.
+  Other screens and failed retained standby attempts use tap wake with a restart.
+  Hold Power for the separate hardware shutdown path. Standby queues
+  plugin progress for the next network drain.
+  The vendor firmware also resumes in place using GPIO2 and MCU light sleep.
+  Its standby policy additionally parks the SD card and display peripherals.
+  [Metalio S31 power policy](https://github.com/CloudZao/Metalio-E-INK4-Plus/blob/main/main/sysmgmt/power/policy/README.en.md)
 - SDMMC stays at 1-bit/20 MHz because the previous same-model 4-bit write
   tests failed. S31 Wi-Fi station startup disables modem sleep and limits
   protocols to 802.11b/g/n. The board caps transmit power at 15 dBm.
