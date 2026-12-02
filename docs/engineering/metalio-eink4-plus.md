@@ -16,12 +16,10 @@ The CrossMux submodule pins the reviewed FreeInk SDK revision.
 - Sleep images use the original Read Pico layout in native pixels. The Plus
   skips the intermediate sleep popup and separate white refresh before
   drawing the sleep image. Once an every-pixel refresh has painted the sleep
-  image, the driver parks the panel without drawing it again. Quick Resume
-  and transparent overlays retain the previous frame. Quick Resume paints
-  the page and its moon icon in the same every-pixel pass.
-- On standby wake, the first reader or Home paint replaces the retained
-  image directly. Panel initialization does not refresh the glass, and an
-  already verified standby press skips the cold boot recovery-key wait.
+  image, the driver parks the panel without drawing it again. In retained
+  standby, Quick Resume leaves the current page visible with no repaint.
+  When using a separate sleep image, wake repaints the retained activity.
+  Panel initialization does not refresh the glass before its first draw.
 - Fast uses the reinforced GC16 waveform. Half drives all pixels and Full
   cleans before the redraw. Native gray transactions borrow the EPDiy front
   buffer, even pixel in the low nibble, 0 black and 15 white. The reader and
@@ -37,12 +35,13 @@ The CrossMux submodule pins the reviewed FreeInk SDK revision.
   settings and a 10% duty cap. The S31 runs at 320 MHz to feed the EPDiy line
   queues. Power-off pulses the expander and falls back to GPIO2 deep sleep.
   The fallback checks the power key before accepting an expander wake.
-- With **Power button → Short click → Sleep**, sleep instead keeps the
-  expander powered and arms low-level GPIO2 wake in light sleep. CrossMux
-  samples the power key on P1.7 immediately after wake. Other expander
-  interrupts return to sleep. An accepted press restarts into the normal wake
-  path to reopen storage and restore the reader. If standby cannot be
-  entered, the reader uses the existing power-off sequence.
+- With **Power button → Short click → Sleep**, an idle Home or reader
+  screen can enter light standby. The current activity, layout and mounted
+  storage stay in memory while touch sampling, rendering and radios pause.
+  CrossMux samples P1.7 on GPIO2 wake and resumes the same activity in place.
+  A busy, unsupported or failed standby attempt leaves the reader awake.
+  Hold Power for the separate hardware shutdown path. Standby queues
+  plugin progress for the next network drain.
 - SDMMC stays at 1-bit/20 MHz because the previous same-model 4-bit write
   tests failed. S31 Wi-Fi station startup disables modem sleep and limits
   protocols to 802.11b/g/n. The board caps transmit power at 15 dBm.

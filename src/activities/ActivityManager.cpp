@@ -615,6 +615,15 @@ void ActivityManager::goToSleep(bool fromTimeout) {
   }
 }
 
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+bool ActivityManager::canRetainForStandby() const {
+  return pendingAction == PendingAction::None && stackActivities.empty() && currentActivity &&
+         !currentActivity->preventAutoSleep() && !currentActivity->deferBluetoothStart() &&
+         (currentActivity->isHomeActivity() ||
+          (currentActivity->isReaderActivity() && currentActivity->acceptsRemoteInput()));
+}
+#endif
+
 void ActivityManager::goToBoot() { replaceActivityWith<BootActivity>(); }
 
 bool ActivityManager::goToPostOtaBoot(bool allowAutoPreload) {

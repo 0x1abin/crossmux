@@ -45,8 +45,10 @@ class HalPowerManager {
   // wakeOnHeldButton: arm the wake without waiting for the power button's
   // release, so a press that is still down wakes the device straight back up
   // through the normal power-button wake path.
-  // allowShortPressWake: use Metalio Plus standby so a tap can wake the board.
-  void startDeepSleep(HalGPIO& gpio, bool wakeOnHeldButton = false, bool allowShortPressWake = false) const;
+  void startDeepSleep(HalGPIO& gpio, bool wakeOnHeldButton = false) const;
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  bool waitForMetalioStandbyWake() const;
+#endif
 
 #if FREEINK_DEVICE_PICCO
   // While USB powers the device, light-sleep instead of deep sleep (deep sleep

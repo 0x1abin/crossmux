@@ -50,6 +50,9 @@
 #include "WifiCredentialStore.h"
 #include "activities/Activity.h"
 #include "activities/ActivityManager.h"
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+#include "activities/boot_sleep/SleepActivity.h"
+#endif
 #ifdef ENABLE_CHINESE_VERSION
 #include "activities/settings/FontDownloadActivity.h"
 #include "activities/settings/TextSettingsActivity.h"
@@ -580,6 +583,67 @@ static bool holdSleepWhileUsbPowered() {
 }
 #endif
 
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+static void enterMetalioStandby(const bool fromTimeout) {
+  if (!activityManager.canRetainForStandby()) return;
+
+  HalPowerManager::Lock powerLock;
+  deepSleepInProgress = true;
+  if (!bleturner::beforeSleep(2000)) {
+    deepSleepInProgress = false;
+    return;
+  }
+  APP_STATE.lastSleepFromReader = activityManager.isReaderActivity();
+  APP_STATE.saveToFile();
+  deliverSleepPluginEvents(false);
+  READING_STATS.saveToFile();
+  ACHIEVEMENTS.saveToFile();
+
+  if (WiFi.getMode() != WIFI_MODE_NULL) {
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_OFF);
+  }
+  HalHaptics::feedback(false, false, 0);
+  halTiltSensor.deepSleep();
+  const bool lightWasOn = Frontlight.isOn();
+  Frontlight.setOn(false);
+  const bool keepPage =
+      SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::QUICK_RESUME ||
+      (fromTimeout &&
+       SETTINGS.quickResumeSleepScreen == CrossPointSettings::QUICK_RESUME_SLEEP_SCREEN::QUICK_RESUME_AFTER_TIMEOUT);
+
+  activityManager.cancelIdleRender();
+  gpio.pauseStandbyTouch();
+  bool wokeByPower;
+  {
+    // Keep the foreground activity, framebuffer and mounted storage alive.
+    // Stop the render task from touching any of them until the CPU wakes.
+    RenderLock lock;
+    display.waitRefreshComplete();
+    if (!keepPage) {
+      const auto orientation = renderer.getOrientation();
+      const bool inverted = display.isInverted();
+      renderer.setOrientation(GfxRenderer::Orientation::Portrait);
+      SleepActivity sleepScreen(renderer, mappedInputManager, fromTimeout);
+      sleepScreen.onEnter();
+      display.waitRefreshComplete();
+      renderer.setOrientation(orientation);
+      display.setInverted(inverted);
+    }
+    wokeByPower = powerManager.waitForMetalioStandbyWake();
+  }
+  if (!wokeByPower) LOG_ERR("PWR", "Metalio Plus standby was interrupted");
+  gpio.resumeStandbyTouch();
+  READING_STATS.resumeSession();
+  wakePowerReleasePending = wokeByPower;
+  mappedInputManager.resetPowerButtonInput();
+  deepSleepInProgress = false;
+  LOG_DBG("PWR", "Metalio Plus resumed the current activity");
+  if (!keepPage) activityManager.requestUpdateAndWait();
+  if (lightWasOn && (!wokeByPower || SETTINGS.frontlightRestoreOnWake)) Frontlight.setOn(true);
+}
+#endif
+
 // Enter deep sleep mode
 void enterDeepSleep(bool fromTimeout = false) {
   HalPowerManager::Lock powerLock;  // Ensure we are at normal CPU frequency for sleep preparation
@@ -649,7 +713,7 @@ void enterDeepSleep(bool fromTimeout = false) {
   Storage.prepareForDeepSleep();
   LOG_DBG("MAIN", "Entering deep sleep");
 
-  powerManager.startDeepSleep(gpio, wakeOnHeldButton, SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP);
+  powerManager.startDeepSleep(gpio, wakeOnHeldButton);
 }
 
 bool setupDisplayAndFonts(bool seamless = false, bool logSdFontLoadHeap = false) {
@@ -934,13 +998,7 @@ void setup() {
 
   bool recoveryFirmwareMode = false;
 #if !FREEINK_DEVICE_PAPERMONO && !FREEINK_DEVICE_PICCO
-  const bool powerButtonWake = wakeupReason == HalGPIO::WakeupReason::PowerButton;
-#if FREEINK_DEVICE_METALIO_EINK4_PLUS
-  const bool checkRecoveryKey = powerButtonWake && !gpio.isStandbyResume();
-#else
-  const bool checkRecoveryKey = powerButtonWake;
-#endif
-  if (checkRecoveryKey) {
+  if (wakeupReason == HalGPIO::WakeupReason::PowerButton) {
     const unsigned long settleStart = millis();
     while (millis() - settleStart < 500) {
       gpio.update();
@@ -1360,6 +1418,9 @@ void loop() {
     mappedInputManager.resetPowerButtonInput();
     return;
   }
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (wakePowerReleasePending) return;
+#endif
 
   static bool screenshotButtonsReleased = true;
   static bool screenshotComboActive = false;
@@ -1394,8 +1455,25 @@ void loop() {
   const bool x4ProDoubleClickEnabled = BoardConfig::isX4Pro() && SETTINGS.doublePwrBtn != CrossPointSettings::IGNORE;
 
   const unsigned long sleepTimeoutMs = SETTINGS.getSleepTimeoutMs();
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  const bool useRetainedStandby = SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP;
+  constexpr unsigned long powerOffHoldMs = 400;
+  if (useRetainedStandby && gpio.wasReleased(HalGPIO::BTN_POWER) && millis() >= allowSleepAt &&
+      gpio.getPowerButtonHeldTime() <= powerOffHoldMs) {
+    enterMetalioStandby(false);
+    lastActivityTime = millis();
+    return;
+  }
+#endif
   if (sleepTimeoutMs > 0 && !activityManager.preventAutoSleep() && millis() - lastActivityTime >= sleepTimeoutMs) {
     LOG_DBG("SLP", "Auto-sleep triggered after %lu ms of inactivity", sleepTimeoutMs);
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+    if (useRetainedStandby) {
+      enterMetalioStandby(true);
+      lastActivityTime = millis();
+      return;
+    }
+#endif
     enterDeepSleep(true);
     // This should never be hit as `enterDeepSleep` calls esp_deep_sleep_start
     return;
@@ -1414,8 +1492,12 @@ void loop() {
                                         SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP &&
                                         gpio.getPowerButtonHeldTime() <= PowerButtonInput::MAX_CLICK_HOLD_MS;
 
+  auto powerHoldMs = SETTINGS.getPowerButtonDuration();
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (useRetainedStandby) powerHoldMs = powerOffHoldMs;
+#endif
   if (!x4ProAwaitingClickWindow && powerReleasedSinceWake && millis() >= allowSleepAt &&
-      gpio.isPressed(HalGPIO::BTN_POWER) && gpio.getPowerButtonHeldTime() > SETTINGS.getPowerButtonDuration()) {
+      gpio.isPressed(HalGPIO::BTN_POWER) && gpio.getPowerButtonHeldTime() > powerHoldMs) {
     // If the screenshot combination is potentially being pressed, don't sleep
     if (gpio.isPressed(HalGPIO::BTN_DOWN)) {
       return;

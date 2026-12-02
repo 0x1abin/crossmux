@@ -20,6 +20,60 @@ class MetalioPlusTest(unittest.TestCase):
     def test_usb_msc(self):
         subprocess.run(['python3', str(SDK / 'libs/hardware/UsbMassStorage/test/host/run_usb_msc.py')], check=True)
 
+    def test_standby_returns_on_power_key_and_disarms_wake(self):
+        hal = (ROOT / 'lib/hal/HalPowerManager.cpp').read_text()
+        start = hal.index('bool HalPowerManager::waitForMetalioStandbyWake()')
+        standby = hal[start:hal.index('#endif', start)]
+        fixture = r'''
+#include <cassert>
+#include <cstdint>
+constexpr int ESP_OK=0, ESP_ERR_SLEEP_REJECT=1, ESP_EXT1_WAKEUP_ANY_LOW=0, LOW=0;
+constexpr int ESP_PD_DOMAIN_VDDSDIO=1, ESP_PD_OPTION_ON=1, ESP_PD_OPTION_AUTO=2;
+#define LOG_DBG(...)
+int calls, keyAt, sleepResult, disarms;
+bool prepareOk=true, stuck=false, retained=false, armOk=true;
+namespace freeink::metalioplus {
+constexpr int EXPANDER_INT_GPIO=2, PIN_POWER_KEY=15;
+bool prepareKeyWake() { return prepareOk; }
+bool readInputs(uint16_t& pins) { pins = calls==keyAt ? 0x7fff : 0xffff; return true; }
+}
+int esp_sleep_enable_ext1_wakeup_io(uint64_t mask,int level) {
+  assert(mask==4 && level==ESP_EXT1_WAKEUP_ANY_LOW);
+  return armOk ? ESP_OK : -1;
+}
+void esp_sleep_disable_ext1_wakeup_io(uint64_t mask) { assert(mask==4); ++disarms; }
+int esp_sleep_pd_config(int domain,int option) {
+  assert(domain==ESP_PD_DOMAIN_VDDSDIO);
+  retained=option==ESP_PD_OPTION_ON;
+  return ESP_OK;
+}
+int esp_light_sleep_start() { assert(retained); ++calls; return sleepResult; }
+int digitalRead(int pin) { assert(pin==2); return stuck ? LOW : 1; }
+void delay(int) {}
+class HalPowerManager { public: bool waitForMetalioStandbyWake() const; };
+'''
+        cases = r'''
+int main() {
+  HalPowerManager manager;
+  keyAt=2;
+  assert(manager.waitForMetalioStandbyWake() && calls==2 && disarms==1 && !retained);
+  calls=0; keyAt=0; sleepResult=ESP_ERR_SLEEP_REJECT;
+  assert(!manager.waitForMetalioStandbyWake() && calls==3 && disarms==2 && !retained);
+  calls=0; sleepResult=ESP_OK; stuck=true;
+  assert(!manager.waitForMetalioStandbyWake() && calls==1 && disarms==3 && !retained);
+  calls=0; prepareOk=false;
+  assert(!manager.waitForMetalioStandbyWake() && calls==0 && disarms==3);
+  prepareOk=true; stuck=false; armOk=false;
+  assert(!manager.waitForMetalioStandbyWake() && calls==0 && disarms==3 && !retained);
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'standby.cpp'
+            binary = Path(directory) / 'standby'
+            source.write_text(fixture + standby + cases)
+            subprocess.run(['c++', '-std=c++17', '-Wall', '-Wextra', '-Werror', str(source), '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
     def test_toolchain_and_layout_are_separate_from_s3(self):
         config = configparser.ConfigParser()
         config.read(ROOT / 'platformio.ini')
