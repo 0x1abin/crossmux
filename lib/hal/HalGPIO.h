@@ -170,6 +170,8 @@ class HalGPIO {
 
   WakeupReason getWakeupReason() const;
 #if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  bool isStandbyResume() const;
+  [[noreturn]] void restartFromStandby() const;
   void pauseStandbyTouch();
   void resumeStandbyTouch();
 #endif

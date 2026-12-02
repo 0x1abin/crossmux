@@ -584,14 +584,14 @@ static bool holdSleepWhileUsbPowered() {
 #endif
 
 #if FREEINK_DEVICE_METALIO_EINK4_PLUS
-static void enterMetalioStandby(const bool fromTimeout) {
-  if (!activityManager.canRetainForStandby()) return;
+static bool enterMetalioStandby(const bool fromTimeout) {
+  if (!activityManager.canRetainForStandby()) return false;
 
   HalPowerManager::Lock powerLock;
   deepSleepInProgress = true;
   if (!bleturner::beforeSleep(2000)) {
     deepSleepInProgress = false;
-    return;
+    return false;
   }
   APP_STATE.lastSleepFromReader = activityManager.isReaderActivity();
   APP_STATE.saveToFile();
@@ -630,22 +630,28 @@ static void enterMetalioStandby(const bool fromTimeout) {
       renderer.setOrientation(orientation);
       display.setInverted(inverted);
     }
-    wokeByPower = powerManager.waitForMetalioStandbyWake();
+    wokeByPower = powerManager.waitForMetalioStandbyWake(true);
   }
-  if (!wokeByPower) LOG_ERR("PWR", "Metalio Plus standby was interrupted");
+  const auto wakeStartedAt = millis();
   gpio.resumeStandbyTouch();
+  if (!wokeByPower) {
+    deepSleepInProgress = false;
+    return false;
+  }
   READING_STATS.resumeSession();
-  wakePowerReleasePending = wokeByPower;
+  wakePowerReleasePending = true;
   mappedInputManager.resetPowerButtonInput();
   deepSleepInProgress = false;
-  LOG_DBG("PWR", "Metalio Plus resumed the current activity");
   if (!keepPage) activityManager.requestUpdateAndWait();
-  if (lightWasOn && (!wokeByPower || SETTINGS.frontlightRestoreOnWake)) Frontlight.setOn(true);
+  if (lightWasOn && SETTINGS.frontlightRestoreOnWake) Frontlight.setOn(true);
+  LOG_DBG("PWR", "Metalio Plus resumed the current activity in %lu ms (redraw=%d)", millis() - wakeStartedAt,
+          !keepPage);
+  return true;
 }
 #endif
 
 // Enter deep sleep mode
-void enterDeepSleep(bool fromTimeout = false) {
+void enterDeepSleep(bool fromTimeout = false, bool allowShortPressWake = false) {
   HalPowerManager::Lock powerLock;  // Ensure we are at normal CPU frequency for sleep preparation
   APP_STATE.lastSleepFromReader = activityManager.isReaderActivity();
 
@@ -713,7 +719,7 @@ void enterDeepSleep(bool fromTimeout = false) {
   Storage.prepareForDeepSleep();
   LOG_DBG("MAIN", "Entering deep sleep");
 
-  powerManager.startDeepSleep(gpio, wakeOnHeldButton);
+  powerManager.startDeepSleep(gpio, wakeOnHeldButton, allowShortPressWake);
 }
 
 bool setupDisplayAndFonts(bool seamless = false, bool logSdFontLoadHeap = false) {
@@ -998,7 +1004,11 @@ void setup() {
 
   bool recoveryFirmwareMode = false;
 #if !FREEINK_DEVICE_PAPERMONO && !FREEINK_DEVICE_PICCO
-  if (wakeupReason == HalGPIO::WakeupReason::PowerButton) {
+  bool checkRecoveryKey = wakeupReason == HalGPIO::WakeupReason::PowerButton;
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  checkRecoveryKey = checkRecoveryKey && !gpio.isStandbyResume();
+#endif
+  if (checkRecoveryKey) {
     const unsigned long settleStart = millis();
     while (millis() - settleStart < 500) {
       gpio.update();
@@ -1460,7 +1470,7 @@ void loop() {
   constexpr unsigned long powerOffHoldMs = 400;
   if (useRetainedStandby && gpio.wasReleased(HalGPIO::BTN_POWER) && millis() >= allowSleepAt &&
       gpio.getPowerButtonHeldTime() <= powerOffHoldMs) {
-    enterMetalioStandby(false);
+    if (!enterMetalioStandby(false)) enterDeepSleep(false, true);
     lastActivityTime = millis();
     return;
   }
@@ -1469,7 +1479,7 @@ void loop() {
     LOG_DBG("SLP", "Auto-sleep triggered after %lu ms of inactivity", sleepTimeoutMs);
 #if FREEINK_DEVICE_METALIO_EINK4_PLUS
     if (useRetainedStandby) {
-      enterMetalioStandby(true);
+      if (!enterMetalioStandby(true)) enterDeepSleep(true, true);
       lastActivityTime = millis();
       return;
     }

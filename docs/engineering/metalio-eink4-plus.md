@@ -35,13 +35,16 @@ The CrossMux submodule pins the reviewed FreeInk SDK revision.
   settings and a 10% duty cap. The S31 runs at 320 MHz to feed the EPDiy line
   queues. Power-off pulses the expander and falls back to GPIO2 deep sleep.
   The fallback checks the power key before accepting an expander wake.
-- With **Power button → Short click → Sleep**, an idle Home or reader
+- With **Power button → Short click → Sleep**, an idle Home, main tab or reader
   screen can enter light standby. The current activity, layout and mounted
   storage stay in memory while touch sampling, rendering and radios pause.
   CrossMux samples P1.7 on GPIO2 wake and resumes the same activity in place.
-  A busy, unsupported or failed standby attempt leaves the reader awake.
+  Other screens and failed retained standby attempts use tap wake with a restart.
   Hold Power for the separate hardware shutdown path. Standby queues
   plugin progress for the next network drain.
+  The vendor firmware also resumes in place using GPIO2 and MCU light sleep.
+  Its standby policy additionally parks the SD card and display peripherals.
+  [Metalio S31 power policy](https://github.com/CloudZao/Metalio-E-INK4-Plus/blob/main/main/sysmgmt/power/policy/README.en.md)
 - SDMMC stays at 1-bit/20 MHz because the previous same-model 4-bit write
   tests failed. S31 Wi-Fi station startup disables modem sleep and limits
   protocols to 802.11b/g/n. The board caps transmit power at 15 dBm.

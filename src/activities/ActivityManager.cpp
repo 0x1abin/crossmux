@@ -619,7 +619,7 @@ void ActivityManager::goToSleep(bool fromTimeout) {
 bool ActivityManager::canRetainForStandby() const {
   return pendingAction == PendingAction::None && stackActivities.empty() && currentActivity &&
          !currentActivity->preventAutoSleep() && !currentActivity->deferBluetoothStart() &&
-         (currentActivity->isHomeActivity() ||
+         (currentActivity->isHomeActivity() || currentActivity->mainTab() != MainTab::None ||
           (currentActivity->isReaderActivity() && currentActivity->acceptsRemoteInput()));
 }
 #endif

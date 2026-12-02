@@ -20,9 +20,59 @@ class MetalioPlusTest(unittest.TestCase):
     def test_usb_msc(self):
         subprocess.run(['python3', str(SDK / 'libs/hardware/UsbMassStorage/test/host/run_usb_msc.py')], check=True)
 
+    def test_idle_inx_tabs_can_enter_retained_standby(self):
+        manager = (ROOT / 'src/activities/ActivityManager.cpp').read_text()
+        start = manager.index('bool ActivityManager::canRetainForStandby()')
+        eligibility = manager[start:manager.index('#endif', start)]
+        fixture = r'''
+#include <cassert>
+#include <vector>
+#include "activities/MainTab.h"
+struct Activity {
+  MainTab tab = MainTab::None;
+  bool busy = false;
+  bool preventAutoSleep() const { return busy; }
+  bool deferBluetoothStart() const { return false; }
+  bool isHomeActivity() const { return false; }
+  MainTab mainTab() const { return tab; }
+  bool isReaderActivity() const { return false; }
+  bool acceptsRemoteInput() const { return false; }
+};
+struct ActivityManager {
+  enum class PendingAction { None, Replace };
+  PendingAction pendingAction = PendingAction::None;
+  std::vector<Activity*> stackActivities;
+  Activity* currentActivity;
+  bool canRetainForStandby() const;
+};
+'''
+        cases = r'''
+int main() {
+  Activity activity;
+  ActivityManager manager{ActivityManager::PendingAction::None, {}, &activity};
+  assert(!manager.canRetainForStandby());
+  for (const auto tab : MainTabs::values) {
+    activity.tab = tab;
+    assert(manager.canRetainForStandby());
+  }
+  activity.busy = true;
+  assert(!manager.canRetainForStandby());
+  activity.busy = false;
+  manager.pendingAction = ActivityManager::PendingAction::Replace;
+  assert(!manager.canRetainForStandby());
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'standby_tabs.cpp'
+            binary = Path(directory) / 'standby_tabs'
+            source.write_text(fixture + eligibility + cases)
+            subprocess.run(['c++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT / 'src'),
+                            str(source), '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
     def test_standby_returns_on_power_key_and_disarms_wake(self):
         hal = (ROOT / 'lib/hal/HalPowerManager.cpp').read_text()
-        start = hal.index('bool HalPowerManager::waitForMetalioStandbyWake()')
+        start = hal.index('bool HalPowerManager::waitForMetalioStandbyWake(')
         standby = hal[start:hal.index('#endif', start)]
         fixture = r'''
 #include <cassert>
@@ -30,8 +80,9 @@ class MetalioPlusTest(unittest.TestCase):
 constexpr int ESP_OK=0, ESP_ERR_SLEEP_REJECT=1, ESP_EXT1_WAKEUP_ANY_LOW=0, LOW=0;
 constexpr int ESP_PD_DOMAIN_VDDSDIO=1, ESP_PD_OPTION_ON=1, ESP_PD_OPTION_AUTO=2;
 #define LOG_DBG(...)
+#define LOG_ERR(...)
 int calls, keyAt, sleepResult, disarms;
-bool prepareOk=true, stuck=false, retained=false, armOk=true;
+bool prepareOk=true, stuck=false, retained=false, armOk=true, expectRetained=true;
 namespace freeink::metalioplus {
 constexpr int EXPANDER_INT_GPIO=2, PIN_POWER_KEY=15;
 bool prepareKeyWake() { return prepareOk; }
@@ -47,24 +98,26 @@ int esp_sleep_pd_config(int domain,int option) {
   retained=option==ESP_PD_OPTION_ON;
   return ESP_OK;
 }
-int esp_light_sleep_start() { assert(retained); ++calls; return sleepResult; }
+int esp_light_sleep_start() { assert(retained==expectRetained); ++calls; return sleepResult; }
 int digitalRead(int pin) { assert(pin==2); return stuck ? LOW : 1; }
 void delay(int) {}
-class HalPowerManager { public: bool waitForMetalioStandbyWake() const; };
+class HalPowerManager { public: bool waitForMetalioStandbyWake(bool retainMemory) const; };
 '''
         cases = r'''
 int main() {
   HalPowerManager manager;
   keyAt=2;
-  assert(manager.waitForMetalioStandbyWake() && calls==2 && disarms==1 && !retained);
+  assert(manager.waitForMetalioStandbyWake(true) && calls==2 && disarms==1 && !retained);
   calls=0; keyAt=0; sleepResult=ESP_ERR_SLEEP_REJECT;
-  assert(!manager.waitForMetalioStandbyWake() && calls==3 && disarms==2 && !retained);
+  assert(!manager.waitForMetalioStandbyWake(true) && calls==3 && disarms==2 && !retained);
   calls=0; sleepResult=ESP_OK; stuck=true;
-  assert(!manager.waitForMetalioStandbyWake() && calls==1 && disarms==3 && !retained);
+  assert(!manager.waitForMetalioStandbyWake(true) && calls==1 && disarms==3 && !retained);
   calls=0; prepareOk=false;
-  assert(!manager.waitForMetalioStandbyWake() && calls==0 && disarms==3);
+  assert(!manager.waitForMetalioStandbyWake(true) && calls==0 && disarms==3);
   prepareOk=true; stuck=false; armOk=false;
-  assert(!manager.waitForMetalioStandbyWake() && calls==0 && disarms==3 && !retained);
+  assert(!manager.waitForMetalioStandbyWake(true) && calls==0 && disarms==3 && !retained);
+  armOk=true; keyAt=1; calls=0; expectRetained=false;
+  assert(manager.waitForMetalioStandbyWake(false) && calls==1 && disarms==4 && !retained);
 }
 '''
         with tempfile.TemporaryDirectory() as directory:
