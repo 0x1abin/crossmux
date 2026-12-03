@@ -37,7 +37,7 @@ struct EpubReaderActivity {
  bool openOnDemandChapter(uint32_t chapter,bool,bool) {assert(chapter==4);++opens;return true;}
  bool launchOnDemandChapter(uint32_t chapter,bool) {assert(chapter==4);++launches;return true;}
  void stopOnDemandPrefetch() {onDemandPrefetch_.reset();}
- void pollOnDemandPrefetch(bool);
+ void pollOnDemandPrefetch();
 };
 ''' + poll + r'''
 int main() {
@@ -46,12 +46,14 @@ int main() {
  p.failed(0xfffffff0u); assert(!p.due(10,true)); assert(p.due(30000,true));
  p.failed(30000); assert(!p.due(99999,true)); p.interrupted(); assert(p.due(99999,true));
  p.failed(100); assert(!p.due(101,true)); p.succeeded(); assert(p.due(101,true));
- EpubReaderActivity back;back.pollOnDemandPrefetch(true);assert(back.opens==0&&back.pendingPrefetchChapter_==UINT32_MAX);
- EpubReaderActivity toolbar;toolbar.overlay=EpubReaderActivity::Overlay::Toolbar;toolbar.pollOnDemandPrefetch(false);assert(toolbar.opens==0);
- EpubReaderActivity popup;popup.overlayPopup.active=true;popup.pollOnDemandPrefetch(false);assert(popup.opens==0);
- EpubReaderActivity ready;ready.pollOnDemandPrefetch(false);assert(ready.opens==1);ready.pollOnDemandPrefetch(false);assert(ready.opens==1);
- EpubReaderActivity busy;busy.onDemandPrefetch_->active=true;busy.pollOnDemandPrefetch(false);assert(busy.opens==0&&busy.pendingPrefetchChapter_==4);
- EpubReaderActivity failed;failed.onDemandPrefetch_->result=WeReadPrefetch::State::Failed;failed.pollOnDemandPrefetch(false);assert(failed.opens==0&&failed.launches==1&&failed.pendingPrefetchChapter_==UINT32_MAX);
+ EpubReaderActivity back;back.pollOnDemandPrefetch();assert(back.opens==1&&back.pendingPrefetchChapter_==UINT32_MAX);
+ EpubReaderActivity toolbar;toolbar.overlay=EpubReaderActivity::Overlay::Toolbar;toolbar.pollOnDemandPrefetch();assert(toolbar.opens==0&&toolbar.launches==0);
+ EpubReaderActivity popup;popup.overlayPopup.active=true;popup.pollOnDemandPrefetch();assert(popup.opens==0&&popup.launches==0);
+ EpubReaderActivity ready;ready.pollOnDemandPrefetch();assert(ready.opens==1);ready.pollOnDemandPrefetch();assert(ready.opens==1);
+ EpubReaderActivity busy;busy.onDemandPrefetch_->active=true;busy.pollOnDemandPrefetch();assert(busy.opens==0&&busy.pendingPrefetchChapter_==4);
+ // A release frame after the request must not cancel the queued chapter jump.
+ busy.onDemandPrefetch_->active=false;busy.onDemandPrefetch_->result=WeReadPrefetch::State::Ready;busy.pollOnDemandPrefetch();assert(busy.opens==1);
+ EpubReaderActivity failed;failed.onDemandPrefetch_->result=WeReadPrefetch::State::Failed;failed.pollOnDemandPrefetch();assert(failed.opens==0&&failed.launches==1&&failed.pendingPrefetchChapter_==UINT32_MAX);
 }
 '''
         with tempfile.TemporaryDirectory() as directory:

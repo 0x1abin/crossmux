@@ -37,7 +37,7 @@ class EpubReaderActivity final : public ReaderActivity {
   uint32_t pendingPrefetchChapter_ = UINT32_MAX;
   bool pendingPrefetchLast_ = false;
   bool pendingPrefetchFromToc_ = false;
-  void pollOnDemandPrefetch(bool inputFrame);
+  void pollOnDemandPrefetch();
   void maybePrefetchOnDemand();
   void stopOnDemandPrefetch();
   std::string onDemandIdentity_;

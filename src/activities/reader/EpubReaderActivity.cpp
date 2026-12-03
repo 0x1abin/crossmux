@@ -402,8 +402,7 @@ void EpubReaderActivity::prepareForSleep() {
   stopOnDemandPrefetch();
   ReaderActivity::prepareForSleep();
 }
-void EpubReaderActivity::pollOnDemandPrefetch(const bool inputFrame) {
-  if (inputFrame) pendingPrefetchChapter_ = UINT32_MAX;
+void EpubReaderActivity::pollOnDemandPrefetch() {
   if (!onDemandPrefetch_) return;
   onDemandPrefetch_->poll();
   if (pendingPrefetchChapter_ != UINT32_MAX && !onDemandPrefetch_->busy()) {
@@ -1278,11 +1277,7 @@ void EpubReaderActivity::openClippings() {
 
 void EpubReaderActivity::loop() {
 #if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
-  int inputX = 0, inputY = 0;
-  const bool prefetchInput = mappedInput.wasAnyPressed() || mappedInput.wasAnyReleased() ||
-                             mappedInput.hasRemoteClick() || mappedInput.isScreenTouchHeld(inputX, inputY) ||
-                             mappedInput.wasScreenTouchPressed(inputX, inputY) || mappedInput.wasScreenTouchReleased();
-  pollOnDemandPrefetch(prefetchInput);
+  pollOnDemandPrefetch();
   if (activityManager.isSwitchPending()) return;
 #endif
   const GfxRenderer::PixelScope physical(renderer);
