@@ -1415,3 +1415,6 @@ STR_ABOUT_SD_SIZE: "SD Size"
 STR_ABOUT_SD_USED: "SD Used"
 
 STR_ABOUT_SD_FREE: "SD Free"
+
+STR_WEREAD_ON_DEMAND_HINT: "Load chapters as you read"
+STR_WEREAD_ON_DEMAND_LOCAL_SYNC: "This preview saves online reading progress on this device only."

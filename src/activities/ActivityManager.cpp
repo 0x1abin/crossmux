@@ -30,6 +30,11 @@
 #endif
 #ifdef ENABLE_CHINESE_VERSION
 #include "apps/weread/WeReadActivity.h"
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+#include <WeReadOnDemand.h>
+
+#include "apps/weread/webapi/WeReadOnDemandActivity.h"
+#endif
 #endif
 #include "apps/gomoku/GomokuMenuActivity.h"
 #include "apps/minesweeper/MinesweeperMenuActivity.h"
@@ -281,6 +286,9 @@ void ActivityManager::loop() {
           stackActivities.pop_back();
         }
       } else if (pendingAction.load() == PendingAction::Push) {
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+        if (currentActivity) currentActivity->prepareForSuspend();
+#endif
         // Move current activity to stack
         stackActivities.push_back(std::move(currentActivity));
         // The parent's header back rect must not route taps on the pushed
@@ -596,6 +604,12 @@ void ActivityManager::goToBrowser() {
 void ActivityManager::goToPlugins() { replaceActivityWith<PluginCatalogActivity>(/*rootMode=*/true); }
 
 void ActivityManager::goToReader(std::string path, const bool allowFastInitialRefresh) {
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (WeReadOnDemand::isIdentityPath(path)) {
+    goToWeReadOnDemand(std::move(path));
+    return;
+  }
+#endif
   if (path.empty()) {
     goToFileBrowser("/");
     return;
@@ -689,6 +703,11 @@ void ActivityManager::goToChineseChess() { replaceActivityWith<ChineseChessMenuA
 
 #ifdef ENABLE_CHINESE_VERSION
 void ActivityManager::goToWeRead() { replaceActivityWith<WeReadActivity>(); }
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+bool ActivityManager::goToWeReadOnDemand(std::string identity, const uint32_t chapter, const bool lastPage) {
+  return replaceActivityWith<WeReadOnDemandActivity>(std::move(identity), chapter, lastPage);
+}
+#endif
 #endif
 
 void ActivityManager::pushActivity(std::unique_ptr<Activity>&& activity) {
@@ -875,3 +894,11 @@ void RenderLock::unlock() {
  *
  */
 bool RenderLock::peek() { return xQueuePeek(activityManager.renderingMutex, NULL, 0) != pdTRUE; };
+
+#if defined(CROSSMUX_READER_BENCH) && CROSSMUX_READER_BENCH && defined(ENABLE_CHINESE_VERSION) && \
+    FREEINK_DEVICE_METALIO_EINK4_PLUS
+readerbench::Snapshot ActivityManager::readerBenchSnapshot() const {
+  RenderLock lock;
+  return currentActivity ? currentActivity->readerBenchSnapshot() : readerbench::Snapshot{};
+}
+#endif

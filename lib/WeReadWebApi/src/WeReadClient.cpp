@@ -1,5 +1,7 @@
 #include "WeReadClient.h"
 
+#include "WeReadOnDemand.h"
+
 #ifdef ENABLE_CHINESE_VERSION
 
 #include <Arduino.h>
@@ -1974,6 +1976,7 @@ void Operation::reset() {
   error_ = Error::Ok;
   progressStage_ = ProgressStage::Chapters;
   options_ = {};
+  onDemandGeneration_ = 0;
   progressSyncInput_ = {};
   progressSyncMode_ = ProgressSyncMode::Compare;
   progressSyncResult_ = {};
@@ -2088,6 +2091,11 @@ bool Operation::begin(const Kind kind, const WeReadStore::ShelfRecord* book, con
     }
   }
   WeReadStore::loadSession(session_);
+  if (options_.onDemand && (!session_.valid() || options_.chapterScope != DownloadOptions::ChapterScope::SelectRange)) {
+    error_ = Error::SessionExpired;
+    phase_ = Phase::Failed;
+    return false;
+  }
   Phase first = Phase::SyncShelf;
   switch (kind) {
     case Kind::Sync:
@@ -2168,6 +2176,32 @@ bool Operation::beginProgressSync(const char* bookId, ProgressSyncInput input, c
 
 bool Operation::setChapterRange(const uint32_t first, const uint32_t last) {
   if (phase_ != Phase::AwaitChapterRange || !validChapterRange(first, last, chapterCount_)) return false;
+  if (options_.onDemand) {
+    if (first != last) return false;
+    WeReadOnDemand::State window;
+    memcpy(window.account, session_.vid, sizeof(window.account));
+    window.book = book_;
+    window.chapterIndex = first;
+    window.totalChapters = chapterCount_;
+    window.imagePolicy = options_.imagePolicy;
+    WeReadStore::TocRecord chapter;
+    if (!WeReadStore::readTocRecord(indexFile_, first, chapter)) return false;
+    memcpy(window.chapterUid, chapter.chapterUid, sizeof(window.chapterUid));
+    outputPath_.clear();
+    for (uint8_t generation = 0; generation < WeReadOnDemand::kMaxGenerations; ++generation) {
+      window.generation = generation;
+      const auto path = WeReadOnDemand::windowPath(window, first);
+      if (path.empty()) return false;
+      if (!Storage.exists(path.c_str()) && !Storage.exists((path + ".wrd").c_str()) &&
+          !Storage.exists((path + ".wrd.bak").c_str())) {
+        outputPath_ = path;
+        onDemandGeneration_ = generation;
+        break;
+      }
+    }
+    if (outputPath_.empty()) return false;
+    finalPartPath_ = outputPath_ + ".part";
+  }
   firstChapterIndex_ = first;
   lastChapterIndex_ = last;
   chapterIndex_ = first;
@@ -2239,7 +2273,7 @@ void Operation::requestAuthentication(const Phase resume) {
     phase_ = Phase::Renew;
     return;
   }
-  if (kind_ == Kind::ProgressSync) {
+  if (kind_ == Kind::ProgressSync || options_.onDemand) {
     error_ = Error::SessionExpired;
     phase_ = Phase::Failed;
     return;
@@ -2362,6 +2396,18 @@ bool Operation::preparePaths() {
   bookDir_ = WeReadStore::bookDirectory(book_.bookId);
   outputPath_ = WeReadStore::finalBookPath(book_);
   finalPartPath_ = outputPath_ + ".part";
+  if (options_.onDemand) {
+    const auto identity = WeReadOnDemand::identityPath(session_.vid, book_.bookId);
+    if (identity.empty()) return false;
+    const auto directory = identity.substr(0, identity.rfind('/'));
+    if (!WeReadStore::ensureRoot() || !Storage.ensureDirectoryExists(WeReadOnDemand::kRoot) ||
+        !Storage.ensureDirectoryExists((std::string(WeReadOnDemand::kRoot) + "/" + session_.vid).c_str()) ||
+        !Storage.ensureDirectoryExists(directory.c_str()))
+      return false;
+    bookDir_ = directory + "/source";
+    outputPath_ = directory + "/pending.epub";
+    finalPartPath_ = outputPath_ + ".part";
+  }
   tocPath_ = bookDir_ + "/toc.bin";
   const std::string chaptersDir = bookDir_ + "/chapters";
   const std::string imagesDir = bookDir_ + "/images";
@@ -3017,6 +3063,7 @@ bool Operation::remoteAppIdMatchesLocal() const {
 }
 
 void Operation::persistInitialProgress() {
+  if (options_.onDemand) return;
   const bool saved = initialProgressValid_ && initialProgressFraction_ > 0.0f
                          ? WeReadStore::saveInitialProgress(book_.bookId, initialProgressFraction_)
                          : WeReadStore::clearInitialProgress(book_.bookId);
@@ -3231,6 +3278,7 @@ bool Operation::persistCoverOverride() {
 }
 
 Operation::Event Operation::finishWholeBook(const std::string& source) {
+  if (options_.onDemand) return fail(Error::WholeBookOnly);
   bookSession_.reset();
   if (!wholeChapterRange(firstChapterIndex_, lastChapterIndex_, chapterCount_)) {
     return fail(Error::WholeBookOnly);
@@ -3764,6 +3812,12 @@ Operation::Event Operation::step(const WeReadStore::WorkCallback callback, void*
     }
   } cancelScope{*this};
   if (!active()) return Event::None;
+  if (options_.onDemand && !bookDir_.empty()) {
+    const auto identity = WeReadOnDemand::identityPath(session_.vid, book_.bookId);
+    if (identity.empty() || identity.substr(0, identity.rfind('/')) + "/source" != bookDir_) {
+      return fail(Error::SessionExpired);
+    }
+  }
   if (cancelRequested_) return cancelNow();
   if ((requestAttempt_ > 0 || chapterResponseAttempts_ > 0 || phase_ == Phase::VerifyProgress) && nextActionAt_ != 0 &&
       static_cast<long>(millis() - nextActionAt_) < 0) {
@@ -3972,7 +4026,14 @@ Operation::Event Operation::step(const WeReadStore::WorkCallback callback, void*
     case Phase::PrepareDownload: {
       if (!preparePaths()) return fail(Error::SdCard);
       LOG_INF("WR", "download cache mode: refresh=%u", static_cast<unsigned>(Storage.exists(outputPath_.c_str())));
-      phase_ = Phase::FetchToc;
+      if (options_.onDemand && options_.cachedTocOnly) {
+        HalFile toc;
+        uint32_t count = 0;
+        if (!WeReadStore::openToc(tocPath_, toc, count) || count == 0) return fail(Error::SdCard);
+        phase_ = Phase::OpenToc;
+      } else {
+        phase_ = Phase::FetchToc;
+      }
       return Event::None;
     }
 
@@ -3980,7 +4041,8 @@ Operation::Event Operation::step(const WeReadStore::WorkCallback callback, void*
       const Error error = fetchTocOnce();
       if (error != Error::Ok) return handleRequestError(error, Phase::FetchToc);
       requestSucceeded();
-      phase_ = (kind_ == Kind::ProgressSync || (kind_ == Kind::Download && strncmp(book_.bookId, "MP_WXS_", 7) != 0))
+      phase_ = (kind_ == Kind::ProgressSync ||
+                (kind_ == Kind::Download && !options_.onDemand && strncmp(book_.bookId, "MP_WXS_", 7) != 0))
                    ? Phase::FetchProgress
                    : Phase::OpenToc;
       return Event::None;
@@ -4144,6 +4206,7 @@ Operation::Event Operation::step(const WeReadStore::WorkCallback callback, void*
       if (!makeReaderReferer(book_.bookId, chapter_.chapterUid, referer_)) return fail(Error::Protocol);
       if (!psvts_[0]) {
         if (!TimeUtils::isClockValid()) {
+          if (options_.cachedTocOnly) return fail(Error::Clock);
           if (!WeReadHttpClient::networkReady()) return fail(Error::Network);
           // SNTP and TLS both hold network buffers. A cold-clock download
           // reconnects after sync rather than keeping both alive.
@@ -4327,6 +4390,28 @@ Operation::Event Operation::step(const WeReadStore::WorkCallback callback, void*
       logMemory("package end");
       if (error != Error::Ok) return fail(error);
       if (!WeReadStore::saveSession(session_)) return fail(Error::SdCard);
+      if (options_.onDemand) {
+        WeReadOnDemand::State window;
+        memcpy(window.account, session_.vid, sizeof(window.account));
+        window.book = book_;
+        window.chapterIndex = firstChapterIndex_;
+        window.totalChapters = chapterCount_;
+        window.imagePolicy = options_.imagePolicy;
+        window.generation = onDemandGeneration_;
+        HalFile toc;
+        uint32_t count = 0;
+        WeReadStore::TocRecord chapter;
+        if (!WeReadStore::openToc(tocPath_, toc, count) || count != chapterCount_ ||
+            !WeReadStore::readTocRecord(toc, firstChapterIndex_, chapter))
+          return fail(Error::SdCard);
+        memcpy(window.chapterUid, chapter.chapterUid, sizeof(window.chapterUid));
+        // Never replace an existing generation: a failed metadata commit cannot corrupt old resume data.
+        if (!WeReadOnDemand::publishWindow(finalPartPath_, outputPath_, window)) return fail(Error::SdCard);
+        cleanupTransient(bookDir_, "");
+        phase_ = Phase::Complete;
+        logDownloadMetrics("complete");
+        return Event::Complete;
+      }
       WeReadStore::BookOptions previousOptions;
       const bool hadPreviousOptions = WeReadStore::loadBookOptions(bookDir_, previousOptions);
       WeReadStore::BookOptions savedOptions;

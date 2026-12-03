@@ -126,6 +126,9 @@ void WeReadProgressSyncActivity::onEnter() {
 }
 
 void WeReadProgressSyncActivity::onExit() {
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  silentWifi_.cancel();
+#endif
   operation_.reset();
   Activity::onExit();
   if (!wifiActivated_) return;
@@ -134,10 +137,32 @@ void WeReadProgressSyncActivity::onExit() {
   silentRestartToReader();
 }
 
-bool WeReadProgressSyncActivity::preventAutoSleep() { return state_ == State::Starting || state_ == State::Syncing; }
+bool WeReadProgressSyncActivity::preventAutoSleep() {
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (state_ == State::WifiSelection) return true;
+#endif
+  return state_ == State::Starting || state_ == State::Syncing;
+}
 
 void WeReadProgressSyncActivity::launchWifiSelection() {
   state_ = State::WifiSelection;
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (!NetworkStartup::setMode(renderer, WIFI_STA)) {
+    error_ = WeReadClient::Error::Network;
+    state_ = State::Failed;
+    requestUpdate();
+    return;
+  }
+  const auto connection = silentWifi_.begin();
+  if (connection == SilentWifi::State::Connected)
+    state_ = State::Starting;
+  else if (connection != SilentWifi::State::Connecting) {
+    error_ = WeReadClient::Error::Network;
+    state_ = State::Failed;
+  }
+  requestUpdate();
+  return;
+#else
   // ActivityManager owns this fixed-size activity until its result returns.
   auto wifi = makeUniqueNoThrow<WifiSelectionActivity>(renderer, mappedInput, true);
   if (!wifi) {
@@ -149,6 +174,7 @@ void WeReadProgressSyncActivity::launchWifiSelection() {
   }
   startActivityForResult(std::move(wifi),
                          [this](const ActivityResult& result) { onWifiSelectionComplete(!result.isCancelled); });
+#endif
 }
 
 void WeReadProgressSyncActivity::onWifiSelectionComplete(const bool connected) {
@@ -371,6 +397,21 @@ const char* WeReadProgressSyncActivity::errorMessage() const {
 void WeReadProgressSyncActivity::loop() {
   switch (state_) {
     case State::WifiSelection:
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+      if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+        silentWifi_.cancel();
+        returnToReader();
+        return;
+      }
+      if (const auto connection = silentWifi_.poll(); connection == SilentWifi::State::Connected) {
+        state_ = State::Starting;
+        requestUpdate();
+      } else if (connection != SilentWifi::State::Connecting) {
+        error_ = WeReadClient::Error::Network;
+        state_ = State::Failed;
+        requestUpdate();
+      }
+#endif
       return;
     case State::Starting:
       startSync();

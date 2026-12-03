@@ -5,6 +5,9 @@
 #include <string>
 
 #include "activities/Activity.h"
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+#include "network/SilentWifiConnection.h"
+#endif
 #include "activities/apps/weread/WeReadBackend.h"
 #include "activities/apps/weread/WeReadProgressContext.h"
 
@@ -55,6 +58,9 @@ class WeReadProgressSyncActivity final : public Activity {
   uint16_t localPageCount_ = 0;
   float remoteFraction_ = 0.0f;
   bool uploadConflict_ = false;
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  SilentWifi::Connection silentWifi_;
+#endif
   bool wifiActivated_ = false;
   std::atomic<bool> fullRefreshPending_{true};
 

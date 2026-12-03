@@ -13,6 +13,7 @@
 #include "MappedInputManager.h"
 #include "RenderLock.h"
 #include "activities/MainTab.h"
+#include "util/ReaderBench.h"
 #include "util/ScreenshotInfo.h"
 
 class Activity {
@@ -34,6 +35,10 @@ class Activity {
   virtual void onExit();
   // Last chance to queue activity-owned state before sleep events are drained.
   virtual void prepareForSleep() {}
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+  // Before a child takes UI/network ownership; parent remains on the stack.
+  virtual void prepareForSuspend() {}
+#endif
   virtual void loop() {}
 
   virtual void render(RenderLock&&) {}
@@ -71,6 +76,10 @@ class Activity {
   virtual bool hasContentSelection() const { return true; }
   bool usesMainTabBar() const;
   virtual ScreenshotInfo getScreenshotInfo() const { return {}; }
+#if defined(CROSSMUX_READER_BENCH) && CROSSMUX_READER_BENCH && defined(ENABLE_CHINESE_VERSION) && \
+    FREEINK_DEVICE_METALIO_EINK4_PLUS
+  virtual readerbench::Snapshot readerBenchSnapshot() const { return {}; }
+#endif
 
   // Start a new activity without destroying the current one
   // Note: requestUpdate() will be invoked automatically once resultHandler finishes

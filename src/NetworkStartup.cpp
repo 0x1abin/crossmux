@@ -4,6 +4,7 @@
 #include <GfxRenderer.h>
 #include <HalMemory.h>
 #include <Logging.h>
+#include <Network.h>
 #include <WiFi.h>
 
 #if !defined(SIMULATOR)
@@ -80,6 +81,43 @@ void prepare(GfxRenderer& renderer) {
   }
   logMemory("after font reclaim");
 }
+
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+bool beginReadingStation(const bool explicitRequest) {
+  if (WiFi.getMode() == WIFI_STA) return true;
+  if (WiFi.getMode() != WIFI_MODE_NULL) return false;
+  const auto radio = bleturner::status();
+  if (radio.running || radio.starting || radio.stopping || radio.connected) {
+    if (!explicitRequest || !bleinput::stop()) return false;
+  }
+  const auto internal = HalMemory::getInternalHeap();
+  const auto psram = HalMemory::getPsramHeap();
+  // Reserve Wi-Fi, a bounded worker stack/TLS and the active page renderer.
+  if (internal.freeBytes < 88 * 1024 || internal.largestBlockBytes < 40 * 1024 || psram.freeBytes < 512 * 1024) {
+    logMemory("reader prefetch deferred");
+    return false;
+  }
+  if (!bleinput::stop()) return false;
+  const bool started = WiFi.mode(WIFI_STA);
+  logMemory(started ? "reader WiFi ready" : "reader WiFi deferred");
+  return started;
+}
+
+void absorbDnsStateChange() {
+  // One-time per boot: NetworkManager's interface-state flags only change when the
+  // station first gains an address, so the dangerous cache clear happens once.
+  static bool absorbed = false;
+  if (absorbed || WiFi.status() != WL_CONNECTED) return;
+  if (WiFi.localIP() == IPAddress(0, 0, 0, 0)) return;
+  // A literal address updates NetworkManager's interface state without DNS traffic,
+  // so the later hostByName() calls in NetworkClient/SecureClient see no change and
+  // never clear the cache underneath a pending SNTP lookup.
+  IPAddress ignored;
+  const int resolved = Network.hostByName("223.5.5.5", ignored);
+  absorbed = true;
+  LOG_DBG("NET", "DNS state absorbed (literal resolve=%d)", resolved);
+}
+#endif
 
 bool setMode(GfxRenderer& renderer, const wifi_mode_t mode) {
   if (mode != WIFI_OFF && !bleinput::stop()) {

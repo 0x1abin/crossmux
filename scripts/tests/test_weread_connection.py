@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -22,7 +23,8 @@ def run(program, headers=None, sources=(), defines=()):
         cpp.write_text(program)
         binary = directory / "check"
         subprocess.run([
-            "c++", "-std=c++20", "-Wall", "-Wextra", "-Werror", "-fno-exceptions", "-Wno-class-memaccess",
+            "c++", "-std=c++20", "-Wall", "-Wextra", "-Werror", "-fno-exceptions",
+        *(["-Wno-unknown-warning-option"] if sys.platform == "darwin" else []), "-Wno-class-memaccess",
             "-I" + str(directory), "-I" + str(API), "-I" + str(SAX / "include"),
             *["-D" + value for value in defines], str(cpp), *map(str, sources), "-o", str(binary),
         ], check=True)
@@ -313,6 +315,7 @@ struct Session { char vid[64] = "account", rt[384] = "old-token"; void clear() {
 struct { int resets=0; void reset() { ++resets; } } bookSession_;
 Phase phase_=Phase::SyncShelf, resumePhase_=Phase::Idle;
 Kind kind_=Kind::Sync; Error error_=Error::Ok;
+struct { bool onDemand=false; } options_;
 bool cancelRequested_=false, renewalAttempted_=false, loginRecoveryAttempted_=false, loginConfirmed_=false;
 bool initialProgressValid_=false; float initialProgressFraction_=0.0f;
 Error nextRequestError_=Error::Ok;
@@ -387,6 +390,10 @@ int main() {
   assert(progress.phase_ == Phase::Renew);
   progress.requestAuthentication(Phase::FetchProgress);
   assert(progress.phase_ == Phase::Failed && progress.error_ == Error::SessionExpired);
+  Operation online; online.kind_ = Kind::Download; online.options_.onDemand = true;
+  online.requestAuthentication(Phase::LoadChapter);
+  assert(online.phase_ == Phase::Failed && online.error_ == Error::SessionExpired);
+  assert(!online.authenticating());
   Operation storage; WeReadStore::clearOk = false;
   storage.requestAuthentication(Phase::SyncShelf);
   assert(storage.phase_ == Phase::Failed && storage.error_ == Error::SdCard);

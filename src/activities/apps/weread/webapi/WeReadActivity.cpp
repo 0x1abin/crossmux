@@ -24,6 +24,7 @@
 #include "ReadingStatsStore.h"
 #include "SilentRestart.h"
 #include "WeReadBrowseActivity.h"
+#include "WeReadOnDemandActivity.h"
 #include "activities/apps/weread/WeReadTouchGeometry.h"
 #include "activities/network/WifiSelectionActivity.h"
 #include "activities/util/ConfirmationActivity.h"
@@ -536,6 +537,10 @@ void WeReadActivity::enterApp() {
 }
 
 void WeReadActivity::onExit() {
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  silentWifi_.cancel();
+  silentWifiPending_ = false;
+#endif
   operation_.reset();
   downloadRenderPending_.store(false);
   stageRenderPending_.store(false);
@@ -688,6 +693,28 @@ void WeReadActivity::connectThen(const Job job, const WeReadStore::ShelfRecord* 
   // Non-C3 targets skip reclamation; C3 must stop if saving statistics fails.
   // cppcheck-suppress knownConditionTrueFalse
   if (!prepareNetworkMemory()) return;
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  wifiSessionActive_ = true;
+  state_.store(State::Connecting);
+  if (!NetworkStartup::setMode(renderer, WIFI_STA)) {
+    error_ = WeReadClient::Error::Network;
+    state_.store(State::Error);
+    requestJobUpdate();
+    return;
+  }
+  silentWifiPending_ = true;
+  const auto connection = silentWifi_.begin();
+  if (connection == SilentWifi::State::Connected) {
+    silentWifiPending_ = false;
+    startJob(job, job == Job::Sync ? nullptr : &pendingBook_);
+  } else if (connection != SilentWifi::State::Connecting) {
+    silentWifiPending_ = false;
+    error_ = WeReadClient::Error::Network;
+    state_.store(State::Error);
+  }
+  requestJobUpdate();
+  return;
+#else
   auto wifi = makeUniqueNoThrow<WifiSelectionActivity>(renderer, mappedInput, true);
   if (!wifi) {
     LOG_ERR("WR", "OOM: Wi-Fi activity");
@@ -710,6 +737,7 @@ void WeReadActivity::connectThen(const Job job, const WeReadStore::ShelfRecord* 
     state_.store(State::Error);
     requestJobUpdate();
   });
+#endif
 }
 
 void WeReadActivity::startJob(const Job job, const WeReadStore::ShelfRecord* book) {
@@ -1107,7 +1135,11 @@ bool WeReadActivity::detailActionEnabled(const DetailAction action) const {
     case DetailAction::Introduction:
       return detailIntroTruncated_;
     case DetailAction::Read:
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+      return true;
+#else
       return Storage.exists(WeReadStore::finalBookPath(pendingBook_).c_str());
+#endif
     case DetailAction::Cache:
     case DetailAction::Browse:
     case DetailAction::Images:
@@ -1140,6 +1172,10 @@ void WeReadActivity::activateDetailSelection() {
         openBook(finalPath.c_str());
         return;
       }
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+      activityManager.replaceActivityWith<WeReadOnDemandActivity>(WeReadStore::bookRecord(pendingBook_),
+                                                                  detailImagePolicy_);
+#endif
       return;
     }
     case DetailAction::Cache:
@@ -1912,6 +1948,29 @@ void WeReadActivity::handleLogoutErrorInput() {
 }
 
 void WeReadActivity::loop() {
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (silentWifiPending_) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+      silentWifi_.cancel();
+      silentWifiPending_ = false;
+      operation_.reset();
+      state_.store(detailLoaded_ ? State::Detail : State::Home);
+      requestJobUpdate();
+      return;
+    }
+    const auto state = silentWifi_.poll();
+    if (state == SilentWifi::State::Connected) {
+      silentWifiPending_ = false;
+      startJob(retryJob_, retryJob_ == Job::Sync ? nullptr : &pendingBook_);
+    } else if (state != SilentWifi::State::Connecting) {
+      silentWifiPending_ = false;
+      error_ = WeReadClient::Error::Network;
+      state_.store(State::Error);
+      requestJobUpdate();
+    }
+    return;
+  }
+#endif
   if (wifiReleasePending_) {
     const bool held = mappedInput.isPressed(MappedInputManager::Button::Back) ||
                       mappedInput.isPressed(MappedInputManager::Button::Confirm) ||
@@ -2341,7 +2400,11 @@ void WeReadActivity::drawBookDetail(const Rect& content, const bool coverLoading
           case DetailAction::Cache:
             return std::string();
           case DetailAction::Read:
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+            return cached ? std::string() : std::string(tr(STR_WEREAD_ON_DEMAND_HINT));
+#else
             return cached ? std::string() : std::string(tr(STR_WEREAD_FUTURE_SUPPORT));
+#endif
           case DetailAction::Images:
             return std::string(I18N.get(detailImagePolicy_ == WeReadStore::ImagePolicy::Embed
                                             ? StrId::STR_WEREAD_OPTION_ON
@@ -2350,7 +2413,15 @@ void WeReadActivity::drawBookDetail(const Rect& content, const bool coverLoading
         return std::string();
       },
       false,
-      [cached](const int index) { return static_cast<DetailAction>(index + 1) == DetailAction::Read && !cached; });
+      [cached](const int index) {
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+        (void)cached;
+        (void)index;
+        return false;
+#else
+        return static_cast<DetailAction>(index + 1) == DetailAction::Read && !cached;
+#endif
+      });
 }
 
 void WeReadActivity::drawIntroduction(const Rect& content) {

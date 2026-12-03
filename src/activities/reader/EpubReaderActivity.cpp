@@ -69,6 +69,11 @@
 #include "util/ReadingGuideLine.h"
 #ifdef ENABLE_CHINESE_VERSION
 #include <WeReadStore.h>
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+#include <WeReadOnDemandNavigation.h>
+
+#include "activities/apps/weread/webapi/WeReadOnDemandTocActivity.h"
+#endif
 
 #include "activities/apps/weread/WeReadProgressSyncActivity.h"
 #include "activities/settings/FontDownloadActivity.h"
@@ -344,6 +349,9 @@ EpubReaderActivity::~EpubReaderActivity() {
 }
 
 void EpubReaderActivity::onExit() {
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+  stopOnDemandPrefetch();
+#endif
   if (isViewingNonlinearSpine()) {
     const auto position = chapterPosition();
     saveProgress(currentSpineIndex, position.pageIndex, position.totalPages);
@@ -360,9 +368,248 @@ void EpubReaderActivity::onExit() {
 #endif
   showPendingAchievementPopups(renderer);
   ReaderActivity::onExit();
+#if defined(CROSSMUX_READER_BENCH) && CROSSMUX_READER_BENCH && defined(ENABLE_CHINESE_VERSION) && \
+    FREEINK_DEVICE_METALIO_EINK4_PLUS
+  readerbench::afterReaderExit();
+#endif
 }
 
+void EpubReaderActivity::showIndexingPopup() {
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (onDemand_) return;
+#endif
+  GUI.drawPopup(renderer, tr(STR_INDEXING));
+}
+
+std::string EpubReaderActivity::getBookIdentityPath() const {
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (onDemand_) return onDemandIdentity_;
+#endif
+  return bookPath;
+}
+
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+void EpubReaderActivity::stopOnDemandPrefetch() {
+  if (onDemandPrefetch_) onDemandPrefetch_->stop();
+  onDemandPrefetch_.reset();
+  pendingPrefetchChapter_ = UINT32_MAX;
+}
+void EpubReaderActivity::prepareForSuspend() {
+  stopOnDemandPrefetch();
+  prefetchPolicy_.interrupted();
+}
+void EpubReaderActivity::prepareForSleep() {
+  stopOnDemandPrefetch();
+  ReaderActivity::prepareForSleep();
+}
+void EpubReaderActivity::pollOnDemandPrefetch(const bool inputFrame) {
+  if (inputFrame) pendingPrefetchChapter_ = UINT32_MAX;
+  if (!onDemandPrefetch_) return;
+  onDemandPrefetch_->poll();
+  if (pendingPrefetchChapter_ != UINT32_MAX && !onDemandPrefetch_->busy()) {
+    if (overlay != Overlay::None || overlayPopup.isActive() || loadFailurePopup.isActive() ||
+        fontPromptState != FontPromptState::Idle) {
+      pendingPrefetchChapter_ = UINT32_MAX;
+      return;
+    }
+    const auto target = pendingPrefetchChapter_;
+    const bool last = pendingPrefetchLast_, fromToc = pendingPrefetchFromToc_;
+    pendingPrefetchChapter_ = UINT32_MAX;
+    if (onDemandPrefetch_->state() == WeReadPrefetch::State::Ready) {
+      prefetchPolicy_.succeeded();
+      openOnDemandChapter(target, last, fromToc);
+      return;
+    }
+    prefetchPolicy_.failed(millis());
+    // The page already consumed the turn; never leave it stuck on a failed background fetch.
+    LOG_INF("WR_PREFETCH", "requested chapter unavailable; foreground load");
+    stopOnDemandPrefetch();
+    launchOnDemandChapter(target, last);
+  }
+}
+void EpubReaderActivity::maybePrefetchOnDemand() {
+  if (!onDemand_ || !onDemandSourceResolved_ || onDemandSourceIndex_ + 1 >= onDemandSourceCount_) return;
+  if (onDemandPrefetch_ && onDemandPrefetch_->busy()) return;
+  const uint32_t now = millis();
+  WeReadOnDemand::State current;
+  {
+    RenderLock lock(RenderLock::Mode::Try);
+    if (!lock.ownsLock() || !section) return;
+    // Any committed, settled page is enough: the next chapter is needed by the next turn,
+    // so there is no progress threshold to wait for.
+    const bool eligible = overlay == Overlay::None && !overlayPopup.isActive() && !section->isBuilding() &&
+                          !section->isPartial() && renderedSpineIndex_ == currentSpineIndex &&
+                          committedPageNumber_ == section->currentPage;
+    if (!prefetchPolicy_.due(now, eligible)) return;
+    current = *onDemand_;
+  }
+  if (!onDemandPrefetch_) onDemandPrefetch_ = makeUniqueNoThrow<WeReadPrefetch>();
+  if (!onDemandPrefetch_) {
+    LOG_ERR("WR_PREFETCH", "OOM: owner");
+    return;
+  }
+  // The opening chapters are covers and forewords, often a single page each, so the reader
+  // reaches them seconds apart. Fetch a few ahead there; later only the next one.
+  const uint32_t ahead = onDemandSourceIndex_ < 4 ? 4U : 1U;
+  for (uint32_t offset = 1; offset <= ahead; ++offset) {
+    const uint32_t target = onDemandSourceIndex_ + offset;
+    if (target >= onDemandSourceCount_) break;
+    onDemandPrefetch_->start(current, target);
+    if (onDemandPrefetch_->busy()) {
+      LOG_INF("WR_PREFETCH", "trigger next=%u ahead=%u", static_cast<unsigned>(target), static_cast<unsigned>(ahead));
+      return;  // This chapter is downloading; the next poll chains the following one.
+    }
+    if (onDemandPrefetch_->state() != WeReadPrefetch::State::Ready) {
+      prefetchPolicy_.failed(now);
+      LOG_INF("WR_PREFETCH", "deferred target=%u state=%u", static_cast<unsigned>(target),
+              static_cast<unsigned>(onDemandPrefetch_->state()));
+      return;
+    }
+    // Already cached: continue to the chapter after it.
+    prefetchPolicy_.succeeded();
+  }
+}
+
+void EpubReaderActivity::finishOnDemandInitialization() {
+  if (onDemand_ && onDemandIdleResetPending_.load()) {
+    // Publish the reset before releasing the sleep guard. The main loop rechecks
+    // this request after observing the guard released, immediately before sleep.
+    activityManager.requestReaderIdleReset();
+    onDemandIdleResetPending_.store(false);
+  }
+}
+
+bool EpubReaderActivity::launchOnDemandChapter(const uint32_t chapter, const bool lastPage) {
+  RenderLock lock(*this);
+  const auto position = chapterPosition();
+  if (!saveProgress(currentSpineIndex, position.pageIndex, position.totalPages)) {
+    pendingSyncSaveError = true;
+    requestUpdate();
+    return false;
+  }
+  if (!activityManager.goToWeReadOnDemand(onDemandIdentity_, chapter, lastPage)) {
+    pendingSyncLaunchError = true;
+    requestUpdate();
+    return false;
+  }
+  return true;
+}
+
+bool EpubReaderActivity::openOnDemandChapter(const uint32_t chapter, const bool lastPage, const bool fromToc) {
+  if (!onDemand_) return false;
+  if (!onDemandSourceResolved_ && !fromToc) {
+    openOnDemandToc();
+    return true;
+  }
+  if (chapter >= onDemandSourceCount_) return false;
+  // A previous background attempt for this exact chapter already ran out of internal
+  // memory. Repeating the Wi-Fi/TLS admission dance on every turn would look like a
+  // dead button, so go straight to the foreground owner.
+  if (onDemandPrefetch_ && !onDemandPrefetch_->busy() &&
+      onDemandPrefetch_->state() == WeReadPrefetch::State::Deferred && onDemandPrefetch_->targetIndex() == chapter) {
+    stopOnDemandPrefetch();
+    return launchOnDemandChapter(chapter, lastPage);
+  }
+  if (onDemandPrefetch_ && onDemandPrefetch_->busy() && onDemandPrefetch_->targetIndex() != chapter)
+    stopOnDemandPrefetch();
+  if (!onDemandPrefetch_) onDemandPrefetch_ = makeUniqueNoThrow<WeReadPrefetch>();
+  if (!onDemandPrefetch_) {
+    LOG_ERR("WR_PREFETCH", "OOM: chapter request");
+    return launchOnDemandChapter(chapter, lastPage);
+  }
+  if (!onDemandPrefetch_->busy() &&
+      !(onDemandPrefetch_->state() == WeReadPrefetch::State::Ready && onDemandPrefetch_->targetIndex() == chapter))
+    onDemandPrefetch_->start(*onDemand_, chapter, true);
+  if (onDemandPrefetch_->busy()) {
+    if (overlay != Overlay::None) closeOverlayToPage();
+    pendingPrefetchChapter_ = chapter;
+    pendingPrefetchLast_ = lastPage;
+    pendingPrefetchFromToc_ = fromToc;
+    lastPageTurnTime = millis();
+    return false;  // Keep the current page until the asynchronous request is ready.
+  }
+  if (onDemandPrefetch_->state() != WeReadPrefetch::State::Ready) {
+    // The background owner deferred or failed (typically not enough internal heap while
+    // the reader holds fonts). Refusing the turn here would leave the reader on the last
+    // page forever, so hand the chapter to the foreground owner, which downloads with the
+    // reader's buffers already released.
+    LOG_INF("WR_PREFETCH", "chapter %u not prefetched; foreground load", static_cast<unsigned>(chapter));
+    stopOnDemandPrefetch();
+    return launchOnDemandChapter(chapter, lastPage);
+  }
+  return launchOnDemandChapter(chapter, lastPage);
+}
+
+void EpubReaderActivity::openOnDemandToc() {
+  if (!onDemand_) return;
+  {
+    RenderLock lock;
+    if (section) {
+      rememberCurrentContentOffset();
+      cachedSpineIndex = currentSpineIndex;
+      cachedChapterTotalPageCount = section->pageCount;
+      nextPageNumber = section->currentPage;
+    }
+    section.reset();
+    overlay = Overlay::None;
+    overlayPopup.dismiss();
+    toolbarUi.reset();
+  }
+  // One viewport-sized child, not a materialized whole-book directory.
+  if (!startActivityForResultWith<WeReadOnDemandTocActivity>(
+          [this](const ActivityResult& result) {
+            READING_STATS.resumeSession();
+            if (result.isCancelled) {
+              requestUpdate();
+              return;
+            }
+            const auto* chapter = std::get_if<ChapterResult>(&result.data);
+            if (chapter && chapter->spineIndex >= 0)
+              openOnDemandChapter(static_cast<uint32_t>(chapter->spineIndex), false, true);
+          },
+          onDemandIdentity_, onDemandSourceIndex_)) {
+    pendingSyncLaunchError = true;
+    requestUpdate();
+  }
+}
+
+bool EpubReaderActivity::showOnDemandSyncNotice() {
+  if (!onDemand_) return false;
+  const char* options[] = {tr(STR_OK_BUTTON)};
+  overlayPopup.showMessage("", tr(STR_WEREAD_ON_DEMAND_LOCAL_SYNC), options, 1, 0, [this](int) { requestUpdate(); });
+  requestUpdate();
+  return true;
+}
+#endif
+
 bool EpubReaderActivity::loadBook() {
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (WeReadOnDemand::isWindowPath(bookPath)) {
+    WeReadOnDemand::State window;
+    WeReadStore::Session session;
+    if (!WeReadOnDemand::loadWindow(bookPath, window) || !WeReadStore::loadSession(session) || !session.valid() ||
+        strcmp(window.account, session.vid)) {
+      loadProtectionError = "weread login required";
+      return false;
+    }
+    onDemand_ = window;
+    onDemandIdentity_ = WeReadOnDemand::identityPath(window.account, window.book.bookId);
+    const auto tocPath = onDemandIdentity_.substr(0, onDemandIdentity_.rfind('/')) + "/source/toc.bin";
+    HalFile toc;
+    uint32_t count = 0;
+    if (!WeReadStore::openToc(tocPath, toc, count)) count = 0;
+    const auto position =
+        WeReadOnDemand::sourcePosition(window, count, [&toc](const uint32_t i, WeReadStore::TocRecord& record) {
+          return WeReadStore::readTocRecord(toc, i, record);
+        });
+    onDemandSourceIndex_ = position.index;
+    onDemandSourceCount_ = position.count;
+    onDemandSourceResolved_ = position.resolved;
+    onDemandStart_ = position.start;
+    onDemandEnd_ = position.end;
+  }
+#endif
+
   auto loadedEpub = makeUniqueNoThrow<Epub>(bookPath, "/.crosspoint");
   if (!loadedEpub) {
     LOG_ERR("ERS", "Failed to allocate EPUB object");
@@ -375,7 +622,10 @@ bool EpubReaderActivity::loadBook() {
     bleinput::stop();
 #endif
     disableFastInitialRefresh();
-    GUI.drawPopup(renderer, tr(STR_INDEXING));
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+    if (!onDemand_)
+#endif
+      showIndexingPopup();
   }
 
   bool loaded;
@@ -484,6 +734,26 @@ bool EpubReaderActivity::loadBook() {
     cachedVisibleTextOffset.reset();
   }
 
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (onDemand_) {
+    WeReadOnDemand::State saved;
+    if (!WeReadOnDemand::loadState(onDemandIdentity_, saved) || saved.chapterIndex != onDemand_->chapterIndex ||
+        saved.generation != onDemand_->generation || strcmp(saved.chapterUid, onDemand_->chapterUid) ||
+        saved.offsetBasis == 2) {
+      loadProtectionError = "weread resume failed";
+      return false;
+    }
+    currentSpineIndex = cachedSpineIndex = 0;
+    nextPageNumber = cachedChapterTotalPageCount = 0;
+    cachedVisibleTextOffset.reset();
+    pendingOffsetJump.reset();
+    if (saved.offsetBasis == 1 && saved.offset == UINT32_MAX) {
+      pendingPageJump = UINT16_MAX;
+    } else if (saved.offsetBasis == 1) {
+      cachedVisibleTextOffset = pendingOffsetJump = saved.offset;
+    }
+  }
+#endif
 #ifdef ENABLE_CHINESE_VERSION
   if (wereadBookId_[0]) {
     float initialProgress = 0.0f;
@@ -498,10 +768,14 @@ bool EpubReaderActivity::loadBook() {
   }
 #endif
 
-  READING_STATS.beginSession(
-      epub->getPath(), epub->getTitle(), epub->getAuthor(), epub->getCoverBmpPath(),
-      clampPercent(static_cast<int>(epub->calculateProgress(currentSpineIndex, 0.0f) * 100.0f + 0.5f)),
-      getStatsChapterTitle(*epub, currentSpineIndex, cachedVisibleTextOffset), 0);
+  int initialStatsProgress =
+      clampPercent(static_cast<int>(epub->calculateProgress(currentSpineIndex, 0.0f) * 100.0f + 0.5f));
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (onDemand_) initialStatsProgress = std::min(99, static_cast<int>(onDemandStart_ * 100.0f));
+#endif
+  READING_STATS.beginSession(getBookIdentityPath(), epub->getTitle(), epub->getAuthor(), epub->getCoverBmpPath(),
+                             initialStatsProgress,
+                             getStatsChapterTitle(*epub, currentSpineIndex, cachedVisibleTextOffset), 0);
 
   loadLinkStack();
   loadCachedBookmarks();
@@ -529,6 +803,12 @@ float EpubReaderActivity::bookProgressFor(const ChapterPosition& position, const
   if (includeCurrentPage) ++readingPosition.pageIndex;
   // The page index can run past the chapter's estimated total while it is still
   // building, so the fraction is clamped before the cast.
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (onDemand_) {
+    const float chapter = std::clamp(readingPosition.chapterFraction(), 0.0f, 1.0f);
+    return std::clamp(onDemandStart_ + chapter * (onDemandEnd_ - onDemandStart_), 0.0f, 1.0f);
+  }
+#endif
   return std::clamp(epub->calculateProgress(spineIndex, readingPosition.chapterFraction()), 0.0f, 1.0f);
 }
 
@@ -537,6 +817,9 @@ int EpubReaderActivity::bookPercentFor(const ChapterPosition& position) const {
 }
 
 void EpubReaderActivity::openReaderMenu() {
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+  pendingPrefetchChapter_ = UINT32_MAX;
+#endif
   pendingManualTurn = 0;
   if (usesToolbarMenu()) {
     // Reached from a child activity's result handler (footnotes, bookmarks,
@@ -629,6 +912,9 @@ bool EpubReaderActivity::handleBuildFailure(const char* stage, const Section::Bu
     requestUpdate();
   } else {
     automaticPageTurnActive = false;
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+    finishOnDemandInitialization();
+#endif
   }
   return retry;
 }
@@ -676,7 +962,7 @@ bool EpubReaderActivity::buildTickHeapGate() {
 
 void EpubReaderActivity::showBuildPopup(GfxRenderer& renderer, int& pagesUntilFullRefresh) {
   if (!buildPopupPending || !renderer.hasFrameBuffer()) return;
-  GUI.drawPopup(renderer, tr(STR_INDEXING));
+  showIndexingPopup();
   pagesUntilFullRefresh = 1;
   buildPopupPending = false;
 }
@@ -991,6 +1277,14 @@ void EpubReaderActivity::openClippings() {
 }
 
 void EpubReaderActivity::loop() {
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+  int inputX = 0, inputY = 0;
+  const bool prefetchInput = mappedInput.wasAnyPressed() || mappedInput.wasAnyReleased() ||
+                             mappedInput.hasRemoteClick() || mappedInput.isScreenTouchHeld(inputX, inputY) ||
+                             mappedInput.wasScreenTouchPressed(inputX, inputY) || mappedInput.wasScreenTouchReleased();
+  pollOnDemandPrefetch(prefetchInput);
+  if (activityManager.isSwitchPending()) return;
+#endif
   const GfxRenderer::PixelScope physical(renderer);
   if (loadFailurePopup.isActive()) {
     loadFailurePopup.handleInput(mappedInput, [this] { requestUpdate(); });
@@ -1020,6 +1314,9 @@ void EpubReaderActivity::loop() {
 
   READING_STATS.tickActiveSession();
   rememberBookOnceRendered();
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+  maybePrefetchOnDemand();
+#endif
 
   // The radio stopped for a chapter build: once the render task has let go of the lock, that page
   // is on screen; once the build tick below has finished the chapter, no parser is left alive and
@@ -1081,15 +1378,18 @@ void EpubReaderActivity::loop() {
 
   if (SETTINGS.removeReadBooksFromRecents) {
     if (atEndOfBook && !recentsEntryRemoved) {
-      recentsEntryRemoved = RECENT_BOOKS.removeByPath(epub->getPath());
+      recentsEntryRemoved = RECENT_BOOKS.removeByPath(getBookIdentityPath());
     } else if (!atEndOfBook && recentsEntryRemoved) {
-      RECENT_BOOKS.addBook(epub->getPath(), epub->getTitle(), epub->getAuthor(), epub->getThumbBmpPath());
+      RECENT_BOOKS.addBook(getBookIdentityPath(), epub->getTitle(), epub->getAuthor(), epub->getThumbBmpPath());
       recentsEntryRemoved = false;
     }
   }
 
   if (atEndOfBook) {
     pendingReadFolderMove = SETTINGS.moveFinishedToReadFolder && !isInReadFolder(epub->getPath());
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+    if (onDemand_) pendingReadFolderMove = false;
+#endif
   } else {
     pendingReadFolderMove = false;
   }
@@ -1559,6 +1859,12 @@ bool EpubReaderActivity::jumpToFraction(float fraction) {
 }
 
 void EpubReaderActivity::jumpToPercent(const int percent) {
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (onDemand_) {
+    openOnDemandToc();
+    return;
+  }
+#endif
   jumpToFraction(static_cast<float>(clampPercent(percent)) / 100.0f);
 }
 
@@ -1639,6 +1945,12 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
 
   switch (action) {
     case EpubReaderMenuActivity::MenuAction::SELECT_CHAPTER: {
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+      if (onDemand_) {
+        openOnDemandToc();
+        break;
+      }
+#endif
       const int spineIdx = currentSpineIndex;
       const int tocIdx = currentTocIndex();
       // Release the section while the chapter list is up (mirrors the
@@ -1821,6 +2133,9 @@ unsigned long EpubReaderActivity::confirmLongPressThreshold() const {
 }
 
 bool EpubReaderActivity::launchKOReaderSync() {
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (showOnDemandSyncNotice()) return true;
+#endif
   flushReaderSession();
 
   // Without server credentials the same save/release/network flow drains only
@@ -1987,6 +2302,9 @@ void EpubReaderActivity::toggleAutoPageTurn(const uint8_t requestedPageTurnRate)
 
 bool EpubReaderActivity::pageTurn(bool isForwardTurn) {
   if (!section) return false;
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (!isForwardTurn) pendingPrefetchChapter_ = UINT32_MAX;
+#endif
   READING_STATS.noteActivity();
   // A "Bluetooth failed" note has been read: the page this turn paints shows the title again.
   bleturner::acknowledgeLinkNote();
@@ -2011,6 +2329,11 @@ bool EpubReaderActivity::pageTurn(bool isForwardTurn) {
       lastPageTurnTime = millis();
       return true;
     } else {
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+      if (onDemand_ && (!onDemandSourceResolved_ || onDemandSourceIndex_ + 1 < onDemandSourceCount_)) {
+        return openOnDemandChapter(onDemandSourceIndex_ + 1);
+      }
+#endif
       currentSpineIndex = epub->getSpineItemsCount();
       lastPageTurnTime = millis();
       return true;
@@ -2033,12 +2356,28 @@ bool EpubReaderActivity::pageTurn(bool isForwardTurn) {
       lastPageTurnTime = millis();
       return true;
     }
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+    if (onDemand_ && (!onDemandSourceResolved_ || onDemandSourceIndex_ > 0))
+      return openOnDemandChapter(onDemandSourceIndex_ > 0 ? onDemandSourceIndex_ - 1 : 0, true);
+#endif
   }
   return false;
 }
 
 bool EpubReaderActivity::skipPages(int amount) {
   if (!section) return false;
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (onDemand_) {
+    if (!onDemandSourceResolved_) {
+      openOnDemandToc();
+      return true;
+    }
+    if (amount > 0 && onDemandSourceIndex_ + 1 < onDemandSourceCount_)
+      return openOnDemandChapter(onDemandSourceIndex_ + 1);
+    if (amount < 0 && onDemandSourceIndex_ > 0) return openOnDemandChapter(onDemandSourceIndex_ - 1);
+    return false;
+  }
+#endif
   READING_STATS.noteActivity();
   if (isViewingNonlinearSpine()) {
     restoreSavedPosition();
@@ -2071,11 +2410,18 @@ bool EpubReaderActivity::skipPages(int amount) {
 // instead of silently falling back to the previous screen. Exact error
 // strings are set by openProtectedBook (ContentProtection.cpp).
 bool EpubReaderActivity::handleLoadFailure() {
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+  finishOnDemandInitialization();
+#endif
   if (loadProtectionError.empty()) return false;
   const std::string& perr = loadProtectionError;
   StrId msg = StrId::STR_DRM_PROTECTED_FILE;
   bool offerSync = false;
-  if (perr == "txt progress migration failed") {
+  if (perr == "weread login required") {
+    msg = StrId::STR_WEREAD_LOGIN_REQUIRED;
+  } else if (perr == "weread resume failed") {
+    msg = StrId::STR_WEREAD_STORAGE_ERROR;
+  } else if (perr == "txt progress migration failed") {
     msg = StrId::STR_TXT_PROGRESS_MIGRATION_FAILED;
   } else if (perr == "access expired") {
     msg = StrId::STR_LOAN_EXPIRED;
@@ -2177,6 +2523,9 @@ void EpubReaderActivity::render(RenderLock&& lock) {
     return;
   }
   if (fontPromptState == FontPromptState::TooLarge) {
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+    finishOnDemandInitialization();
+#endif
     fontpreload::drawTooLargeNotice(renderer);
     renderer.displayBuffer();
     return;
@@ -2223,6 +2572,9 @@ void EpubReaderActivity::renderBook() {
   };
 
   const auto showBuildError = [this](const char* message = nullptr) {
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+    finishOnDemandInitialization();
+#endif
     renderer.clearScreen();
     const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
@@ -2321,10 +2673,10 @@ void EpubReaderActivity::renderBook() {
       const bool needsFullBuild = pendingPercentJump;
       if (needsFullBuild) {
         prepareChapterBuild();
-        GUI.drawPopup(renderer, tr(STR_INDEXING));
+        showIndexingPopup();
         pagesUntilFullRefresh = 1;
         const auto popupFn = [this]() {
-          if (renderer.hasFrameBuffer()) GUI.drawPopup(renderer, tr(STR_INDEXING));
+          if (renderer.hasFrameBuffer()) showIndexingPopup();
         };
         if (!makeRoomForChapterBuild()) {
           section.reset();
@@ -2361,7 +2713,7 @@ void EpubReaderActivity::renderBook() {
                                              target > BUILD_POPUP_PAGE_THRESHOLD);
           }
           if (showPopup) {
-            GUI.drawPopup(renderer, tr(STR_INDEXING));
+            showIndexingPopup();
             pagesUntilFullRefresh = 1;
           }
           buildPopupPending = !showPopup;
@@ -2471,7 +2823,7 @@ void EpubReaderActivity::renderBook() {
     return;
   }
   if (section->isPartial() && section->currentPage >= static_cast<int>(section->pageCount)) {
-    GUI.drawPopup(renderer, tr(STR_INDEXING));
+    showIndexingPopup();
     pagesUntilFullRefresh = 1;
   }
   while (section->isPartial() && section->currentPage >= static_cast<int>(section->pageCount)) {
@@ -2509,6 +2861,9 @@ void EpubReaderActivity::renderBook() {
   renderer.clearScreen();
 
   if (section->pageCount == 0) {
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+    finishOnDemandInitialization();
+#endif
     LOG_DBG("ERS", "No pages to render");
     renderer.drawCenteredText(UI_12_FONT_ID, 300, tr(STR_EMPTY_CHAPTER), true, EpdFontFamily::BOLD);
     renderStatusBar();
@@ -2520,6 +2875,9 @@ void EpubReaderActivity::renderBook() {
   }
 
   if (section->currentPage < 0 || section->currentPage >= section->pageCount) {
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+    finishOnDemandInitialization();
+#endif
     LOG_DBG("ERS", "Page out of bounds: %d (max %d)", section->currentPage, section->pageCount);
     renderer.drawCenteredText(UI_12_FONT_ID, 300, tr(STR_OUT_OF_BOUNDS), true, EpdFontFamily::BOLD);
     renderStatusBar();
@@ -2541,6 +2899,9 @@ void EpubReaderActivity::renderBook() {
       section->clearCache();
       section.reset();
       if (giveUp) {
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+        finishOnDemandInitialization();
+#endif
         LOG_ERR("ERS", "Page load retry limit reached, aborting");
         pageLoadRetryCount = 0;
         renderer.clearScreen();
@@ -2569,12 +2930,18 @@ void EpubReaderActivity::renderBook() {
     const auto start = millis();
     if (!renderContents(std::move(p), orientedMarginTop, orientedMarginRight, orientedMarginBottom,
                         orientedMarginLeft)) {
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+      finishOnDemandInitialization();
+#endif
       LOG_ERR("ERS", "Page cancelled or display commit failed; preserving saved progress");
       return;
     }
     LOG_DBG("ERS", "Rendered page in %dms", millis() - start);
     renderedSpineIndex_ = currentSpineIndex;
     committedPageNumber_ = section->currentPage;
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+    finishOnDemandInitialization();
+#endif
     lastRenderCompleteMs = millis();
     markPageRendered();
   }
@@ -2723,6 +3090,23 @@ bool EpubReaderActivity::saveProgress(int spineIndex, int currentPage, int pageC
                  ? currentPageVisibleOffset
                  : section->getVisibleTextOffsetForPage(static_cast<uint16_t>(currentPage));
   }
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (onDemand_) {
+    if (!offset && cachedSpineIndex == spineIndex) offset = cachedVisibleTextOffset;
+    if (!offset) return false;
+    auto saved = *onDemand_;
+    saved.offset = *offset;
+    saved.offsetBasis = 1;
+    if (!WeReadOnDemand::saveState(saved)) return false;
+    const float fraction =
+        pageCount > 0 ? std::clamp(static_cast<float>(currentPage + 1) / pageCount, 0.0f, 1.0f) : 0.0f;
+    progressPercent =
+        clampPercent(static_cast<int>((onDemandStart_ + fraction * (onDemandEnd_ - onDemandStart_)) * 100.0f));
+    if (!onDemandSourceResolved_ || onDemandSourceIndex_ + 1 < onDemandSourceCount_ || !section ||
+        section->isBuilding() || section->isPartial())
+      progressPercent = std::min(99, progressPercent);
+  }
+#endif
   uint8_t chapterProgress = getStatsChapterProgressPercent(currentPage, pageCount);
   const int tocIndex = currentTocIndex();
   const std::string chapterTitle = spineIndex == currentSpineIndex && !Txt::isTxtOrMd(epub->getPath()) && tocIndex >= 0
@@ -3628,6 +4012,9 @@ int EpubReaderActivity::currentTocIndex() const {
 }
 
 int EpubReaderActivity::currentChapterIndex() const {
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (onDemand_) return static_cast<int>(onDemandSourceIndex_);
+#endif
   if (!epub) return 0;
   if (Txt::isTxtOrMd(epub->getPath())) return std::max(0, currentTocIndex());
   const int spineIndex = isViewingNonlinearSpine() ? getReadingPosition().spineIndex : currentSpineIndex;
@@ -3635,6 +4022,12 @@ int EpubReaderActivity::currentChapterIndex() const {
 }
 
 bool EpubReaderActivity::gotoChapterIndex(const int target) {
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (onDemand_) {
+    if (target < 0 || static_cast<uint32_t>(target) >= onDemandSourceCount_) return false;
+    return openOnDemandChapter(static_cast<uint32_t>(target));
+  }
+#endif
   if (!epub) return false;
   const bool textBook = Txt::isTxtOrMd(epub->getPath());
   const int chapterCount = textBook ? epub->getTocItemsCount() : epub->getLinearSpineItemsCount();
@@ -3796,6 +4189,15 @@ void EpubReaderActivity::settleOverlayRefresh() {
 }
 
 void EpubReaderActivity::openOverlay(Overlay target) {
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+  pendingPrefetchChapter_ = UINT32_MAX;
+#endif
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (onDemand_ && target == Overlay::Contents) {
+    openOnDemandToc();
+    return;
+  }
+#endif
   mappedInput.resetHomeButtonInput();
   const Overlay previous = overlay;
   overlay = target;
@@ -3993,7 +4395,10 @@ void EpubReaderActivity::handleOverlayInput() {
   };
 
   const bool textBook = Txt::isTxtOrMd(epub->getPath());
-  const int chapterCount = textBook ? epub->getTocItemsCount() : epub->getLinearSpineItemsCount();
+  int chapterCount = textBook ? epub->getTocItemsCount() : epub->getLinearSpineItemsCount();
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (onDemand_) chapterCount = static_cast<int>(onDemandSourceCount_);
+#endif
   const int chapterIndex = currentChapterIndex();
   const auto gotoChapter = [this](const int target) {
     // Shared with the tap zones (gotoChapterIndex): TXT/MD chapters are anchors
@@ -4870,6 +5275,13 @@ ScreenshotInfo EpubReaderActivity::getScreenshotInfo() const {
       const float chapterEnd = static_cast<float>(position.displayPage()) / static_cast<float>(position.totalPages);
       const int endPct = static_cast<int>(epub->calculateProgress(currentSpineIndex, chapterEnd) * 100.0f);
       info.endProgressPercent = lastPage ? 100 : std::clamp(endPct, 0, 99);
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+      if (onDemand_) {
+        const bool sourceEnd = lastPage && onDemandSourceResolved_ && onDemandSourceIndex_ + 1 == onDemandSourceCount_;
+        info.endProgressPercent =
+            sourceEnd ? 100 : std::clamp(static_cast<int>(bookProgressFor(position, true) * 100), 0, 99);
+      }
+#endif
     }
   }
   if (isAtEndOfBook()) info.endProgressPercent = 100;
@@ -4912,3 +5324,27 @@ CrossPointPosition EpubReaderActivity::getCurrentPosition() const {
   }
   return localPos;
 }
+
+#if defined(CROSSMUX_READER_BENCH) && CROSSMUX_READER_BENCH && defined(ENABLE_CHINESE_VERSION) && \
+    FREEINK_DEVICE_METALIO_EINK4_PLUS
+readerbench::Snapshot EpubReaderActivity::readerBenchSnapshot() const {
+  readerbench::Snapshot result;
+  result.reader = true;
+  result.ready = pageRendered.load(std::memory_order_acquire) && section && renderedSpineIndex_ == currentSpineIndex &&
+                 committedPageNumber_ == section->currentPage;
+  result.onDemand = onDemand_.has_value();
+  const auto position = chapterPosition();
+  result.page = position.displayPage();
+  result.total = position.totalPages;
+  result.building = section && section->isBuilding();
+  result.partial = section && section->isPartial();
+  if (onDemand_) {
+    result.chapter = onDemandSourceIndex_;
+    result.count = onDemandSourceCount_;
+    result.book = WeReadProtocol::hashAppId(onDemand_->book.bookId, strlen(onDemand_->book.bookId));
+    result.prefetch = onDemandPrefetch_ ? static_cast<int>(onDemandPrefetch_->state()) : -1;
+    result.pending = pendingPrefetchChapter_ != UINT32_MAX;
+  }
+  return result;
+}
+#endif

@@ -5,6 +5,9 @@
 #include <vector>
 
 #include "activities/Activity.h"
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+#include "network/SilentWifiConnection.h"
+#endif
 #include "activities/apps/weread/WeReadBackend.h"
 #include "components/OptionPopup.h"
 #include "components/themes/BaseTheme.h"
@@ -108,6 +111,10 @@ class WeReadActivity final : public Activity {
   bool shelfCoverStopped_ = false;
   bool optionPopupClosing_ = false;
   bool disclaimerSaveFailed_ = false;
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  SilentWifi::Connection silentWifi_;
+  bool silentWifiPending_ = false;
+#endif
   bool wifiSessionActive_ = false;
   bool wifiReleasePending_ = false;
   bool readingStatsReleased_ = false;

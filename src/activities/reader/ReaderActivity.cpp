@@ -88,10 +88,11 @@ void ReaderActivity::onEnter() {
 void ReaderActivity::rememberBookOnceRendered() {
   if (bookRemembered || !pageRendered.load(std::memory_order_acquire)) return;
   bookRemembered = true;
-  APP_STATE.openEpubPath = bookPath;
+  const auto identity = getBookIdentityPath();
+  APP_STATE.openEpubPath = identity;
   APP_STATE.saveToFile();
-  RECENT_BOOKS.addBook(bookPath, getBookTitle(), getBookAuthor(), getBookThumbBmpPath());
-  const pluginevents::Var openVars[] = {{"book", bookPath.c_str()}};
+  RECENT_BOOKS.addBook(identity, getBookTitle(), getBookAuthor(), getBookThumbBmpPath());
+  const pluginevents::Var openVars[] = {{"book", identity.c_str()}};
   pluginevents::emit(pluginevents::Event::ReaderOpen, openVars, 1);
 }
 

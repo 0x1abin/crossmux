@@ -16,6 +16,7 @@
 #include "Memory.h"
 #include "activities/MainTab.h"
 #include "settings/SettingsSection.h"
+#include "util/ReaderBench.h"
 #include "util/ScreenshotInfo.h"
 
 class Activity;    // forward declaration
@@ -91,6 +92,9 @@ class ActivityManager {
   // Cross-task render request flag. requestUpdate() may set it from any task;
   // loop() consumes and clears it with exchange(false).
   std::atomic<bool> requestedUpdate{false};
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+  std::atomic<bool> readerIdleReset{false};
+#endif
   std::atomic<uint32_t> idleRenderGeneration{0};
 
   // Counts screen changes, so the Bluetooth page turner can tell one visit of a book from the next.
@@ -104,6 +108,11 @@ class ActivityManager {
   ~ActivityManager();
 
   void begin();
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+  // Foreground chapter loads can outlast the normal sleep timeout.
+  void requestReaderIdleReset() { readerIdleReset.store(true); }
+  bool consumeReaderIdleReset() { return readerIdleReset.exchange(false); }
+#endif
   void loop();
   void cancelIdleRender() { idleRenderGeneration.fetch_add(1, std::memory_order_relaxed); }
   bool idleRenderCancelled(uint32_t generation) const {
@@ -165,6 +174,9 @@ class ActivityManager {
 #endif
 #ifdef ENABLE_CHINESE_VERSION
   void goToWeRead();
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  bool goToWeReadOnDemand(std::string identity, uint32_t chapter = UINT32_MAX, bool lastPage = false);
+#endif
 #endif
   void goHome(HomeMenuItem initialMenuItem = HomeMenuItem::NONE);
   MainTabFocus getMainTabFocus() const { return mainTabFocus; }
@@ -196,6 +208,10 @@ class ActivityManager {
   bool handleForcedRefresh();
   bool skipLoopDelay() const;
   ScreenshotInfo getScreenshotInfo() const;
+#if defined(CROSSMUX_READER_BENCH) && CROSSMUX_READER_BENCH && defined(ENABLE_CHINESE_VERSION) && \
+    FREEINK_DEVICE_METALIO_EINK4_PLUS
+  readerbench::Snapshot readerBenchSnapshot() const;
+#endif
   void prepareForSleep();
 
   // Returns true when a Push/Pop/Replace is waiting for the render lock.

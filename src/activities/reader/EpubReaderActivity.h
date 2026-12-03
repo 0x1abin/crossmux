@@ -22,7 +22,39 @@
 #include "ReaderToolbarUi.h"
 #include "components/OptionPopup.h"
 
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+#include <WeReadOnDemand.h>
+
+#include "activities/apps/weread/WeReadPrefetch.h"
+#include "activities/apps/weread/WeReadPrefetchPolicy.h"
+#endif
+
 class EpubReaderActivity final : public ReaderActivity {
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+  std::optional<WeReadOnDemand::State> onDemand_;
+  std::unique_ptr<WeReadPrefetch> onDemandPrefetch_;
+  WeReadPrefetchPolicy prefetchPolicy_;
+  uint32_t pendingPrefetchChapter_ = UINT32_MAX;
+  bool pendingPrefetchLast_ = false;
+  bool pendingPrefetchFromToc_ = false;
+  void pollOnDemandPrefetch(bool inputFrame);
+  void maybePrefetchOnDemand();
+  void stopOnDemandPrefetch();
+  std::string onDemandIdentity_;
+  uint32_t onDemandSourceIndex_ = 0;
+  uint32_t onDemandSourceCount_ = 0;
+  bool onDemandSourceResolved_ = false;
+  float onDemandStart_ = 0.0f;
+  float onDemandEnd_ = 1.0f;
+  std::atomic<bool> onDemandIdleResetPending_{true};
+  void finishOnDemandInitialization();
+  bool openOnDemandChapter(uint32_t chapter, bool lastPage = false, bool fromToc = false);
+  bool launchOnDemandChapter(uint32_t chapter, bool lastPage);
+  void openOnDemandToc();
+  bool showOnDemandSyncNotice();
+#endif
+  void showIndexingPopup();
+  std::string getBookIdentityPath() const override;
   std::shared_ptr<Epub> epub;
   std::unique_ptr<Epub::SyncMetadata> vocabularyMetadata;
   std::unique_ptr<Section> section = nullptr;
@@ -382,6 +414,10 @@ class EpubReaderActivity final : public ReaderActivity {
   ~EpubReaderActivity() override;
 
   void onExit() override;
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+  void prepareForSuspend() override;
+  void prepareForSleep() override;
+#endif
   void loop() override;
   void render(RenderLock&& lock) override;
 
@@ -392,9 +428,18 @@ class EpubReaderActivity final : public ReaderActivity {
   void onReturnFromEndOfBook() override;
 
   bool skipLoopDelay() override;
-  bool preventAutoSleep() override { return automaticPageTurnActive; }
+  bool preventAutoSleep() override {
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+    if (onDemand_ && epub && onDemandIdleResetPending_.load()) return true;
+#endif
+    return automaticPageTurnActive;
+  }
   bool deferBluetoothStart() const override;
 
   ScreenshotInfo getScreenshotInfo() const override;
+#if defined(CROSSMUX_READER_BENCH) && CROSSMUX_READER_BENCH && defined(ENABLE_CHINESE_VERSION) && \
+    FREEINK_DEVICE_METALIO_EINK4_PLUS
+  readerbench::Snapshot readerBenchSnapshot() const override;
+#endif
   CrossPointPosition getCurrentPosition() const;
 };

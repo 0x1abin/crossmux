@@ -1114,3 +1114,55 @@ The transparent overlay has its own target `/sleep-overlay.bmp` and independent
 version 1 three-byte schema. Recovery checks both targets; committing a normal
 sleep image and committing an overlay never overwrite one another's image or
 transaction files.
+
+## WeRead foreground on-demand cache (WOD2)
+
+Experimental Metalio E-Ink4 Plus reads use `/.crosspoint/weread-online/<account>/<bookId>/`.
+Tokens are restricted to 1–63 ASCII alphanumerics, hyphen, or underscore. Titles never form paths.
+`book.wrd` is the canonical recent-book identity and resume record. Chapter EPUBs use
+`ch<zero-based-index>-g<generation>-<chapterUid>-<embed|exclude>.epub`, with a `.wrd` sidecar.
+Generations 0–15 are bounded and immutable; the downloader never replaces an existing EPUB.
+Source TOC, chapter XHTML, and images are isolated in that book's `source/` directory.
+Ordinary `/WeRead/*.epub` exports and their source caches remain separate.
+
+Each launcher/sidecar is exactly 516 bytes, explicitly little-endian:
+
+| Offset | Size | Meaning |
+|---|---|---|
+| 0 | 4 | ASCII `WOD2` |
+| 4 | 2 | Version 2 |
+| 6 | 2 | Record size, 516 |
+| 8 | 1 | Kind: 0 launcher, 1 window sidecar |
+| 9 | 3 | Zero |
+| 12 | 64 | NUL-terminated account |
+| 76 | 64 | NUL-terminated WeRead book ID |
+| 140 | 192 | NUL-terminated title |
+| 332 | 96 | NUL-terminated author |
+| 428 | 4 | Shelf read-update timestamp |
+| 432 | 64 | NUL-terminated original chapter UID |
+| 496 | 4 | Original zero-based chapter index |
+| 500 | 4 | Original chapter count |
+| 504 | 4 | Resume offset (zero for window records) |
+| 508 | 1 | Basis: 0 none, 1 visible codepoints, 2 raw UTF-16 units |
+| 509 | 1 | Image policy: 0 embed, 1 exclude |
+| 510 | 1 | Immutable generation, 0–15 |
+| 511 | 1 | Zero |
+| 512 | 4 | FNV-1a checksum of bytes 0–511 |
+
+Writes zero-pad string fields. Readers validate sizes, checksum, reserved bytes, finite
+chapter range, tokens, enum values, and agreement between metadata and its path. This
+preview persists visible-codepoint offsets; basis 1 with offset `UINT32_MAX` requests the
+last page on a backward chapter transition and is replaced on the next committed save.
+Basis 2 is reserved for mapped remote positions; the preview reader refuses it rather
+than interpreting UTF-16 units as visible offsets. WOD1 was an unpublished development
+format and is rejected; existing offline EPUB formats are unchanged.
+
+Metadata uses validated `.part` staging and `.bak` recovery. The launcher is updated only
+after the new EPUB and its sidecar complete. A failed sidecar leaves an unreferenced
+new EPUB; resuming prefers the launcher's committed generation, not the newest sidecar.
+Orphans are not considered readable cache entries. Old generations remain intact on
+failure; exhausted generation slots produce a storage error instead of replacing data.
+This provides recoverable publication, not a hardware-level FAT power-loss guarantee.
+Cached content requires a matching locally stored WeRead account; the files are not
+encrypted. Logout does not delete these files, but the reader refuses to open them until
+the matching account is logged in again.

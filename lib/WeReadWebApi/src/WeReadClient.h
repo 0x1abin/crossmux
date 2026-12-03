@@ -37,6 +37,10 @@ struct DownloadOptions {
 
   WeReadStore::ImagePolicy imagePolicy = WeReadStore::ImagePolicy::Embed;
   ChapterScope chapterScope = ChapterScope::WholeBook;
+  // Foreground single-chapter reading uses account-isolated source/output paths.
+  bool onDemand = false;
+  // Prefetch must not replace the active reader's source TOC.
+  bool cachedTocOnly = false;
 };
 
 enum class LocalOffsetBasis : uint8_t {
@@ -377,6 +381,7 @@ class Operation {
   Error error_ = Error::Ok;
   ProgressStage progressStage_ = ProgressStage::Chapters;
   DownloadOptions options_;
+  uint8_t onDemandGeneration_ = 0;
   ProgressSyncInput progressSyncInput_;
   ProgressSyncMode progressSyncMode_ = ProgressSyncMode::Compare;
   ProgressSyncResult progressSyncResult_;

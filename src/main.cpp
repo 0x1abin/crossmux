@@ -50,6 +50,7 @@
 #include "WifiCredentialStore.h"
 #include "activities/Activity.h"
 #include "activities/ActivityManager.h"
+#include "util/ReaderBench.h"
 #ifdef ENABLE_CHINESE_VERSION
 #include "activities/settings/FontDownloadActivity.h"
 #include "activities/settings/TextSettingsActivity.h"
@@ -1334,11 +1335,21 @@ void loop() {
         logSerial.write(buf, bufferSize);
         logSerial.printf("SCREENSHOT_END\n");
       }
+#if defined(CROSSMUX_READER_BENCH) && CROSSMUX_READER_BENCH && defined(ENABLE_CHINESE_VERSION) && \
+    FREEINK_DEVICE_METALIO_EINK4_PLUS
+      else {
+        readerbench::handle(cmd);
+      }
+#endif
     }
   }
 
   // Check for any real user activity (button, touch, or tilt).
   static unsigned long lastActivityTime = millis();
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+  // Explicit reader handoff only: do not treat every preventAutoSleep owner as activity.
+  if (activityManager.consumeReaderIdleReset()) lastActivityTime = millis();
+#endif
   if (mappedInputManager.wasAnyPressed() || mappedInputManager.wasAnyReleased() || gpio.wasTouchActivity() ||
       halTiltSensor.hadActivity() || remoteActed) {
     lastActivityTime = millis();         // Reset inactivity timer
@@ -1389,10 +1400,19 @@ void loop() {
 
   const unsigned long sleepTimeoutMs = SETTINGS.getSleepTimeoutMs();
   if (sleepTimeoutMs > 0 && !activityManager.preventAutoSleep() && millis() - lastActivityTime >= sleepTimeoutMs) {
-    LOG_DBG("SLP", "Auto-sleep triggered after %lu ms of inactivity", sleepTimeoutMs);
-    enterDeepSleep(true);
-    // This should never be hit as `enterDeepSleep` calls esp_deep_sleep_start
-    return;
+#if defined(ENABLE_CHINESE_VERSION) && FREEINK_DEVICE_METALIO_EINK4_PLUS
+    // The render task may have just released its first-page guard after the
+    // earlier consume. Observe its reset before committing to deep sleep.
+    if (activityManager.consumeReaderIdleReset()) {
+      lastActivityTime = millis();
+    } else
+#endif
+    {
+      LOG_DBG("SLP", "Auto-sleep triggered after %lu ms of inactivity", sleepTimeoutMs);
+      enterDeepSleep(true);
+      // This should never be hit as `enterDeepSleep` calls esp_deep_sleep_start
+      return;
+    }
   }
 
   // A hold that woke the device must be released before it can count as a new
