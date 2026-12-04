@@ -453,8 +453,14 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t readingGuideLineEnabled = 0;
   uint8_t readingGuideLineStyle = static_cast<uint8_t>(readingGuideLine::Style::ShortDash);
   int8_t readingGuideLineOffset = READING_GUIDE_LINE_OFFSET_DEFAULT;
-  // Short power button click behaviour
+  // Short power button click behaviour. Read Pico ships with a quick tap
+  // locking the device (deep sleep); the persisted sleep-wake path reopens the
+  // last reader page, so wake returns to where the user left off.
+#if FREEINK_DEVICE_READPICO
+  uint8_t shortPwrBtn = SLEEP;
+#else
   uint8_t shortPwrBtn = IGNORE;
+#endif
   // X4 Pro double click; Ignore disables the single-click delay.
   uint8_t doublePwrBtn = PWR_FRONTLIGHT;
   uint8_t homeButtonTapAction = static_cast<uint8_t>(HomeButtonAction::Home);
