@@ -2234,7 +2234,11 @@ void Operation::requestAuthentication(const Phase resume) {
   bookSession_.reset();
   resumePhase_ = resume;
   requestAttempt_ = 0;
-  if (kind_ == Kind::ProgressSync && session_.rt[0] && !renewalAttempted_) {
+  // The web session (wr_skey) is short lived and the stored wr_rt cookie can renew
+  // it silently. Only progress sync used to take that path; every other 401 threw
+  // the refresh cookie away with clearSession() and forced a fresh QR scan, which
+  // is why the login prompt kept coming back during ordinary shelf/cache work.
+  if (session_.rt[0] && !renewalAttempted_) {
     renewalAttempted_ = true;
     phase_ = Phase::Renew;
     return;
@@ -3825,6 +3829,13 @@ Operation::Event Operation::step(const WeReadStore::WorkCallback callback, void*
         return handleRequestError(error, Phase::Renew);
       }
       WeReadStore::clearSession();
+      // Renewal rejected the refresh cookie: ask for a scan once instead of just
+      // failing the job, so the user does not have to retry the same action.
+      if (!loginRecoveryAttempted_ && kind_ != Kind::ProgressSync) {
+        loginRecoveryAttempted_ = true;
+        startLogin(resumePhase_);
+        return Event::None;
+      }
       return fail(Error::SessionExpired);
     }
 

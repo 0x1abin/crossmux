@@ -343,13 +343,14 @@ int main() {
   using Phase = Operation::Phase; using Event = Operation::Event; using Kind = Operation::Kind;
   Operation op;
   assert(op.handleRequestError(Error::SessionExpired, Phase::SyncShelf) == Event::None);
-  assert(op.authenticating() && op.resumePhase_ == Phase::SyncShelf);
-  assert(op.phase_ == Phase::LoginUid && !op.renewalAttempted_);
-  assert(!op.cookie_[0] && !op.session_.vid[0] && std::string(op.previousVid_) == "account");
+  // A stored refresh cookie is tried before asking for another scan.
+  assert(op.phase_ == Phase::Renew && op.resumePhase_ == Phase::SyncShelf && op.renewalAttempted_);
+  assert(!op.authenticating() && op.session_.vid[0]);
   op.startLogin(Phase::SyncShelf); // Refreshing a QR challenge must retain the old account identity.
-  assert(std::string(op.previousVid_) == "account");
+  assert(!op.cookie_[0] && !op.session_.vid[0] && std::string(op.previousVid_) == "account");
   op.phase_ = Phase::SyncShelf; // A successful scan resumes the interrupted operation.
   op.requestSucceeded();
+  op.loginRecoveryAttempted_ = true; // The single QR fallback was already spent.
   assert(op.handleRequestError(Error::SessionExpired, Phase::SyncShelf) == Event::Failed);
   assert(op.error_ == Error::SessionExpired && !op.authenticating());
   Operation network;
@@ -376,7 +377,9 @@ int main() {
     if(error==Error::Cancelled) {
       assert(event==Event::Cancelled && prefetch.phase_==Phase::Cancelled);
     } else if(error==Error::SessionExpired) {
-      assert(prefetch.authenticating() && prefetch.resumePhase_==Phase::FetchProgress);
+      // A stored refresh cookie renews the session before any QR prompt.
+      assert((prefetch.authenticating() || prefetch.phase_==Phase::Renew) &&
+             prefetch.resumePhase_==Phase::FetchProgress);
     } else {
       assert(event==Event::None && prefetch.phase_==Phase::OpenToc);
       assert(prefetch.initialProgressValid_==(error==Error::Ok));
@@ -388,6 +391,7 @@ int main() {
   progress.requestAuthentication(Phase::FetchProgress);
   assert(progress.phase_ == Phase::Failed && progress.error_ == Error::SessionExpired);
   Operation storage; WeReadStore::clearOk = false;
+  storage.session_.rt[0] = 0;  // No refresh cookie: the clear path runs directly.
   storage.requestAuthentication(Phase::SyncShelf);
   assert(storage.phase_ == Phase::Failed && storage.error_ == Error::SdCard);
   Operation cancel; int polls=0;
