@@ -11,6 +11,7 @@
 #include "CrossPointSettings.h"
 #include "I18nKeys.h"
 #include "MappedInputManager.h"
+#include "SdCardFontSystem.h"
 #include "components/UITheme.h"
 #include "util/Timezones.h"
 
@@ -103,6 +104,14 @@ void LanguageSelectActivity::activateIndex(const int index) {
 #ifndef SIMULATOR
   halClock.setUseChinaServers(SETTINGS.contentProfile == CrossPointSettings::ContentProfile::China);
 #endif
+  // setupDisplayAndFonts() runs before onboarding, when the settings are still
+  // at their Global defaults, so an already-installed complete NotoSansSC family
+  // is not adopted then. Adopt it now that the profile can be China; otherwise
+  // the first reader open treats the built-in face as incomplete, offers a
+  // network download, and renders the page with tofu boxes until a reboot.
+  if (SETTINGS.contentProfile == CrossPointSettings::ContentProfile::China) {
+    sdFontSystem.adoptCompleteChineseNotoSans();
+  }
   if (isOnboarding()) {
     onGoHome();
   } else {
