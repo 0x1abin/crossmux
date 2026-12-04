@@ -343,11 +343,24 @@ EpubReaderActivity::~EpubReaderActivity() {
   }
 }
 
+void EpubReaderActivity::prepareForSleep() {
+  // Sleep exits through onExit(), which persists the link-stack origin for a
+  // chapter reached from an in-book link (TOC page, cross-reference). Save the
+  // page actually being read first, and let onExit() keep it.
+  if (section && epub && currentSpineIndex >= 0 && currentSpineIndex < epub->getSpineItemsCount()) {
+    const auto position = chapterPosition();
+    if (position.totalPages > 0 && saveProgress(currentSpineIndex, position.pageIndex, position.totalPages, true)) {
+      sleepProgressSaved_ = true;
+    }
+  }
+  ReaderActivity::prepareForSleep();
+}
+
 void EpubReaderActivity::onExit() {
   if (isViewingNonlinearSpine()) {
     const auto position = chapterPosition();
     saveProgress(currentSpineIndex, position.pageIndex, position.totalPages);
-  } else if (footnoteDepth > 0 && epub) {
+  } else if (footnoteDepth > 0 && epub && !sleepProgressSaved_) {
     const SavedPosition& origin = savedPositions[0];
     saveProgress(origin.spineIndex, origin.pageNumber, origin.pageCount);
   }
@@ -2691,11 +2704,11 @@ void EpubReaderActivity::clearDeferredReposition() {
   cachedVisibleTextOffset.reset();
 }
 
-bool EpubReaderActivity::saveProgress(int spineIndex, int currentPage, int pageCount) {
+bool EpubReaderActivity::saveProgress(int spineIndex, int currentPage, int pageCount, bool force) {
   if (legacyProgressPending) return false;
   const bool savedOrigin =
       footnoteDepth > 0 && savedPositions[0].spineIndex == spineIndex && savedPositions[0].pageNumber == currentPage;
-  if (!savedOrigin && (spineIndex != renderedSpineIndex_ || currentPage != committedPageNumber_)) return false;
+  if (!force && !savedOrigin && (spineIndex != renderedSpineIndex_ || currentPage != committedPageNumber_)) return false;
   int progressPercent = 0;
   const bool nonlinear = isViewingNonlinearSpine();
   const auto readingPosition =
