@@ -54,6 +54,7 @@
 #include "ReaderLineSpacing.h"
 #include "ReaderToolbarUi.h"
 #include "ReaderUtils.h"
+#include "ReaderWorkPolicy.h"
 #include "ReadingStatsStore.h"
 #include "RecentBooksStore.h"
 #include "SdCardFont.h"
@@ -239,9 +240,18 @@ uint8_t getStatsChapterProgressPercent(const int currentPage, const int pageCoun
       static_cast<int>((static_cast<float>(currentPage + 1) / static_cast<float>(pageCount)) * 100.0f + 0.5f)));
 }
 
-// A button contact is closed right now. Reads the Xteink ADC ladder, power pin, and T5S3 expander
-// key only; on other boards a press stops the build once the loop has debounced it.
-bool buttonContactClosed() { return gpio.rawInputActive(); }
+// Used only by the loop task while it owns RenderLock. The callback runs
+// between parser steps; a single 1 KB parse step or finalization may exceed the
+// cooperative budget. Touch uses the HAL snapshot; the next loop polls new input.
+uint32_t backgroundBuildStartedMs = 0;
+bool buildTouchActive() {
+  float x, y;
+  return gpio.wasTouchActivity() || gpio.isTouchHeldAt(x, y);
+}
+bool buildInputActive() { return gpio.rawInputActive() || buildTouchActive(); }
+bool yieldBackgroundBuild() {
+  return readerwork::yieldBackground(backgroundBuildStartedMs, millis(), gpio.rawInputActive(), buildTouchActive());
+}
 
 // Only single-page selections can be restored: the reader moves to the end page
 // after a clipping, so a multi-page range can no longer be mapped back.
@@ -277,8 +287,7 @@ void EpubReaderActivity::prepareChapterBuild() {
 }
 
 bool EpubReaderActivity::updateChapterBuild() {
-  RenderLock lock(RenderLock::Mode::Try);
-  if (!lock.ownsLock()) return true;
+  // Called only by the idle build tick, under RenderLock and after input.
   if (!section) return true;
 
   if (needsPartialRebuild() && buildViewportWidth > 0) {
@@ -301,13 +310,17 @@ bool EpubReaderActivity::updateChapterBuild() {
   // persist a partial cache and release the parser to bound its lifetime.
   const int buildWindow = BUILD_WINDOW_AHEAD + (suspendForBluetooth ? PARTIAL_REBUILD_START_MARGIN : 0);
   const bool pendingReposition = cachedVisibleTextOffset.has_value() || cachedChapterTotalPageCount != 0;
-  if (((!suspendForBluetooth && section->isPartial()) || (suspendForBluetooth && pendingReposition) ||
+  if ((!suspendForBluetooth || pendingReposition ||
        static_cast<int>(section->pageCount) < section->currentPage + buildWindow) &&
       buildTickHeapGate()) {
-    if (!section->buildSomeMore(BACKGROUND_BUILD_PAGES_PER_TICK)) {
+    backgroundBuildStartedMs = millis();
+    if (!section->buildSomeMore(readerwork::BackgroundPages, &yieldBackgroundBuild)) {
       if (!handleBuildFailure("background build", section->buildError())) requestUpdate();
       return false;
     }
+    const auto elapsed = millis() - backgroundBuildStartedMs;
+    if (elapsed >= readerwork::BackgroundBudgetMs)
+      LOG_DBG("ERS", "Background build slice: %lums (cooperative)", elapsed);
     if (section->isBuildComplete() && applyDeferredReposition()) requestUpdate();
   }
 
@@ -692,27 +705,48 @@ bool EpubReaderActivity::anyButtonPressed() const {
   return false;
 }
 
+void EpubReaderActivity::idleFontPrewarmTick() {
+  if (buildInputActive() || anyButtonPressed() || pendingManualTurn != 0) return;
+#if !FREEINK_DEVICE_READPICO
+  constexpr unsigned long IDLE_PREWARM_DEBOUNCE_MS = 400;
+  auto* fcm = renderer.getFontCacheManager();
+  {
+    RenderLock lock(RenderLock::Mode::Try);
+    if (lock.ownsLock() && section && !section->isBuilding() && !needsPartialRebuild() && renderer.hasFrameBuffer() &&
+        lastRenderCompleteMs != 0 && millis() - lastRenderCompleteMs > IDLE_PREWARM_DEBOUNCE_MS &&
+        ESP.getFreeHeap() > RENDER_MIN_FREE_HEAP && ESP.getMaxAllocHeap() > BACKGROUND_BUILD_MIN_MAX_ALLOC && fcm &&
+        fcm->canIdlePrewarm(SETTINGS.getReaderFontId()) &&
+        (idlePrewarmSpine != currentSpineIndex || idlePrewarmPage != section->currentPage)) {
+      idlePrewarmSpine = currentSpineIndex;
+      idlePrewarmPage = section->currentPage;
+      const int nextPage = section->currentPage + 1;
+      if (nextPage < static_cast<int>(section->pageCount)) {
+        if (const auto p = section->loadPage(nextPage)) {
+          const auto t0 = millis();
+          auto scope = fcm->createPrewarmScope();
+          p->render(renderer, SETTINGS.getReaderFontId(), 0, 0);
+          scope.endScanAndPrewarm();
+          LOG_DBG("ERS", "Idle prewarm: page %d in %lums", nextPage, millis() - t0);
+        }
+      }
+    }
+  }
+
+#endif
+}
+
 void EpubReaderActivity::backgroundBuildTick() {
   RenderLock lock(RenderLock::Mode::Try);
   // Not under an open toolbar or panel: those repaint straight onto the page in the framebuffer.
   if (!lock.ownsLock() || overlay != Overlay::None || !backgroundBuildWanted()) return;
   // A button is down or a page turn is queued: the next loop frames act on it first.
-  if (buttonContactClosed() || anyButtonPressed() || pendingManualTurn != 0 || !buildTickHeapGate()) return;
+  if (buildInputActive() || anyButtonPressed() || pendingManualTurn != 0 || !buildTickHeapGate()) return;
   // A build step can lend the framebuffer (image probes), which hands it back white while the
   // panel still shows the page; redraw so nothing is later painted over the blank buffer.
   const uint32_t loansBefore = renderer.frameBufferLoanCount();
-  const bool built = section->buildSomeMore(BACKGROUND_BUILD_PAGES_PER_TICK, &buttonContactClosed);
+  updateChapterBuild();
   if (renderer.frameBufferLoanCount() != loansBefore) {
     pageBufferStale = true;
-    requestUpdate();
-  }
-  if (!built) {
-    LOG_ERR("ERS", "Background section build failed");
-    backgroundBuildFailedSpine = currentSpineIndex;
-    nextPageNumber = section->currentPage;
-    section.reset();
-    requestUpdate();
-  } else if (section->isBuildComplete() && applyDeferredReposition()) {
     requestUpdate();
   }
 }
@@ -1047,35 +1081,6 @@ void EpubReaderActivity::loop() {
     return;
   }
 
-#if !FREEINK_DEVICE_READPICO
-  constexpr unsigned long IDLE_PREWARM_DEBOUNCE_MS = 400;
-  auto* fcm = renderer.getFontCacheManager();
-  {
-    RenderLock lock(RenderLock::Mode::Try);
-    if (lock.ownsLock() && section && !section->isBuilding() && renderer.hasFrameBuffer() &&
-        lastRenderCompleteMs != 0 && millis() - lastRenderCompleteMs > IDLE_PREWARM_DEBOUNCE_MS &&
-        ESP.getFreeHeap() > RENDER_MIN_FREE_HEAP && ESP.getMaxAllocHeap() > BACKGROUND_BUILD_MIN_MAX_ALLOC && fcm &&
-        fcm->canIdlePrewarm(SETTINGS.getReaderFontId()) &&
-        (idlePrewarmSpine != currentSpineIndex || idlePrewarmPage != section->currentPage)) {
-      idlePrewarmSpine = currentSpineIndex;
-      idlePrewarmPage = section->currentPage;
-      const int nextPage = section->currentPage + 1;
-      if (nextPage < static_cast<int>(section->pageCount)) {
-        if (const auto p = section->loadPage(nextPage)) {
-          const auto t0 = millis();
-          auto scope = fcm->createPrewarmScope();
-          p->render(renderer, SETTINGS.getReaderFontId(), 0, 0);
-          scope.endScanAndPrewarm();
-          LOG_DBG("ERS", "Idle prewarm: page %d in %lums", nextPage, millis() - t0);
-        }
-      }
-    }
-  }
-
-#endif
-
-  if (!updateChapterBuild()) return;
-
   const bool atEndOfBook = currentSpineIndex > 0 && currentSpineIndex >= epub->getSpineItemsCount();
   clearEndOfBookOptionsIfNeeded();
 
@@ -1394,6 +1399,7 @@ void EpubReaderActivity::loop() {
   nextTriggered = nextTriggered || touch.next;
   if (!prevTriggered && !nextTriggered) {
     // Nothing to act on in this frame: build more of the chapter.
+    idleFontPrewarmTick();
     backgroundBuildTick();
     return;
   }
@@ -2156,9 +2162,10 @@ void EpubReaderActivity::onReturnFromEndOfBook() {
   }
 }
 
-// A started build runs to the end of the chapter, one bounded step per idle loop frame, so the
+// A started build advances cooperatively once per idle loop frame, so the
 // parser and its page LUT are freed soon (and a radio stopped for the build comes back with no
-// parser alive). Not while the radio holds the heap, and not in a spine whose background build
+// parser alive). C3 BLE builds suspend a partial cache at their lookahead window.
+// Not while the radio holds the heap, and not in a spine whose background build
 // failed.
 bool EpubReaderActivity::backgroundBuildWanted() const {
   const auto radio = bleturner::status();
@@ -2167,7 +2174,7 @@ bool EpubReaderActivity::backgroundBuildWanted() const {
 #else
   const bool room = !bleturner::holdsHeap();
 #endif
-  return section && section->isBuilding() && room && currentSpineIndex != backgroundBuildFailedSpine;
+  return section && (section->isBuilding() || needsPartialRebuild()) && room && currentSpineIndex != failedBuildSpine_;
 }
 
 void EpubReaderActivity::render(RenderLock&& lock) {
@@ -2403,7 +2410,7 @@ void EpubReaderActivity::renderBook() {
             if (buildPopupPending && millis() - buildStartMs >= BUILD_POPUP_DEADLINE_MS) {
               showBuildPopup(renderer, pagesUntilFullRefresh);
             }
-            if (!section->buildSomeMore(BUILD_PAGES_PER_CHUNK)) {
+            if (!section->buildSomeMore(readerwork::ForegroundPages)) {
               if (handleBuildFailure("foreground build", section->buildError())) return;
               showBuildError();
               return;
@@ -2482,7 +2489,7 @@ void EpubReaderActivity::renderBook() {
       return;
     }
     while (!section->isBuildComplete() && section->currentPage >= static_cast<int>(section->pageCount)) {
-      if (!section->buildSomeMore(BUILD_PAGES_PER_CHUNK)) {
+      if (!section->buildSomeMore(readerwork::ForegroundPages)) {
         if (handleBuildFailure("extension build", section->buildError())) return;
         showBuildError();
         return;
@@ -2491,7 +2498,7 @@ void EpubReaderActivity::renderBook() {
   }
   if (section->isBuilding()) {
     while (!section->isBuildComplete() && section->currentPage >= static_cast<int>(section->pageCount)) {
-      if (!section->buildSomeMore(BUILD_PAGES_PER_CHUNK)) {
+      if (!section->buildSomeMore(readerwork::ForegroundPages)) {
         if (handleBuildFailure("extension build", section->buildError())) return;
         showBuildError();
         return;

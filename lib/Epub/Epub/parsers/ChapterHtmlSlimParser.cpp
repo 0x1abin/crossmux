@@ -2915,6 +2915,31 @@ void XMLCALL ChapterHtmlSlimParser::endElement(void* userData, const XML_Char* n
   }
 }
 
+void ChapterHtmlSlimParser::yieldAfterCallback() {
+  if (!parseActive_ || parseSuspended_ || hasFailed() || !yieldCheck_ || !yieldCheck_(yieldContext_)) return;
+  if (XML_StopParser(xmlParser_, XML_TRUE) == XML_STATUS_OK) parseSuspended_ = true;
+}
+
+void XMLCALL ChapterHtmlSlimParser::startElementYielding(void* userData, const XML_Char* name, const XML_Char** atts) {
+  startElement(userData, name, atts);
+  static_cast<ChapterHtmlSlimParser*>(userData)->yieldAfterCallback();
+}
+
+void XMLCALL ChapterHtmlSlimParser::endElementYielding(void* userData, const XML_Char* name) {
+  endElement(userData, name);
+  static_cast<ChapterHtmlSlimParser*>(userData)->yieldAfterCallback();
+}
+
+void XMLCALL ChapterHtmlSlimParser::characterDataYielding(void* userData, const XML_Char* text, const int len) {
+  characterData(userData, text, len);
+  static_cast<ChapterHtmlSlimParser*>(userData)->yieldAfterCallback();
+}
+
+void XMLCALL ChapterHtmlSlimParser::defaultHandlerYielding(void* userData, const XML_Char* text, const int len) {
+  defaultHandlerExpand(userData, text, len);
+  static_cast<ChapterHtmlSlimParser*>(userData)->yieldAfterCallback();
+}
+
 void ChapterHtmlSlimParser::stopParsing() {
   // Expat must not be freed inside a callback. It can still emit an empty
   // element's end callback after StopParser, so every callback checks failure.
@@ -2947,6 +2972,10 @@ bool ChapterHtmlSlimParser::beginParse() {
   allocationFailed_ = false;
   ioFailed_ = false;
   stopRequested = false;
+  parseSuspended_ = false;
+  parseFinalInput_ = false;
+  yieldCheck_ = nullptr;
+  yieldContext_ = nullptr;
   if (!checkMemory()) return false;
   htmlEnded_ = false;
   headingDepth = INT_MAX;
@@ -2992,7 +3021,7 @@ bool ChapterHtmlSlimParser::beginParse() {
 
   // Handle HTML entities (like &nbsp;) that aren't in XML spec or DTD
   // Using DefaultHandlerExpand preserves normal entity expansion from DOCTYPE
-  XML_SetDefaultHandlerExpand(xmlParser_, defaultHandlerExpand);
+  XML_SetDefaultHandlerExpand(xmlParser_, defaultHandlerYielding);
 
   if (!Storage.openFileForRead("EHP", filepath, parseFile_)) {
     ioFailed_ = true;
@@ -3007,14 +3036,14 @@ bool ChapterHtmlSlimParser::beginParse() {
   }
 
   XML_SetUserData(xmlParser_, this);
-  XML_SetElementHandler(xmlParser_, startElement, endElement);
-  XML_SetCharacterDataHandler(xmlParser_, characterData);
+  XML_SetElementHandler(xmlParser_, startElementYielding, endElementYielding);
+  XML_SetCharacterDataHandler(xmlParser_, characterDataYielding);
 
   parseStartTime_ = millis();
   return true;
 }
 
-ChapterHtmlSlimParser::ParseStatus ChapterHtmlSlimParser::parseStep() {
+ChapterHtmlSlimParser::ParseStatus ChapterHtmlSlimParser::parseStep(bool (*yieldNow)(void*), void* context) {
   if (!checkMemory()) return allocationFailed_ ? ParseStatus::OutOfMemory : ParseStatus::Error;
   // Layout OOM latched during the previous buffer's callbacks: fail the build
   // instead of emitting pages with silently missing text.
@@ -3023,25 +3052,33 @@ ChapterHtmlSlimParser::ParseStatus ChapterHtmlSlimParser::parseStep() {
     return ParseStatus::Error;
   }
 
-  void* const buf = XML_GetBuffer(xmlParser_, PARSE_BUFFER_SIZE);
-  if (!buf) {
-    failAllocation("XML buffer");
-    return ParseStatus::OutOfMemory;
+  // Resume Expat's retained input before reading another block. In particular,
+  // a suspended final input must not be mistaken for EOF/completion.
+  const bool resume = parseSuspended_;
+  size_t len = 0;
+  if (!resume) {
+    void* const buf = XML_GetBuffer(xmlParser_, PARSE_BUFFER_SIZE);
+    if (!buf) {
+      failAllocation("XML buffer");
+      return ParseStatus::OutOfMemory;
+    }
+    len = parseFile_.read(buf, PARSE_BUFFER_SIZE);
+    if (len == 0 && parseFile_.available() > 0) {
+      LOG_ERR("EHP", "File read error");
+      failIo();
+      return ParseStatus::Error;
+    }
+    parseFinalInput_ = parseFile_.available() == 0;
   }
-
-  const size_t len = parseFile_.read(buf, PARSE_BUFFER_SIZE);
-
-  if (len == 0 && parseFile_.available() > 0) {
-    LOG_ERR("EHP", "File read error");
-    failIo();
-    return ParseStatus::Error;
-  }
-
-  const int done = parseFile_.available() == 0;
-
+  parseSuspended_ = false;
+  yieldCheck_ = yieldNow;
+  yieldContext_ = context;
   parseActive_ = true;
-  const auto result = XML_ParseBuffer(xmlParser_, static_cast<int>(len), done);
+  const auto result =
+      resume ? XML_ResumeParser(xmlParser_) : XML_ParseBuffer(xmlParser_, static_cast<int>(len), parseFinalInput_);
   parseActive_ = false;
+  yieldCheck_ = nullptr;
+  yieldContext_ = nullptr;
   if (hasFailed()) return allocationFailed_ ? ParseStatus::OutOfMemory : ParseStatus::Error;
   if (result == XML_STATUS_ERROR) {
     if (XML_GetErrorCode(xmlParser_) == XML_ERROR_NO_MEMORY) {
@@ -3059,10 +3096,17 @@ ChapterHtmlSlimParser::ParseStatus ChapterHtmlSlimParser::parseStep() {
 
   if (!checkMemory()) return allocationFailed_ ? ParseStatus::OutOfMemory : ParseStatus::Error;
 
-  return done ? ParseStatus::Done : ParseStatus::More;
+  if (result == XML_STATUS_SUSPENDED) {
+    parseSuspended_ = true;
+    return ParseStatus::More;
+  }
+  return parseFinalInput_ ? ParseStatus::Done : ParseStatus::More;
 }
 
 void ChapterHtmlSlimParser::abortParse() {
+  parseSuspended_ = false;
+  yieldCheck_ = nullptr;
+  yieldContext_ = nullptr;
   if (xmlParser_) {
     destroyXmlParser(xmlParser_);
     xmlParser_ = nullptr;
@@ -3080,6 +3124,10 @@ void ChapterHtmlSlimParser::requestStop() {
 }
 
 bool ChapterHtmlSlimParser::finishParse() {
+  if (parseSuspended_) {
+    LOG_ERR("EHP", "Cannot finalize suspended XML input");
+    return false;
+  }
   if (!checkMemory()) {
     abortParse();
     return false;

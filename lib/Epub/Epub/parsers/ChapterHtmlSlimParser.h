@@ -237,6 +237,11 @@ class ChapterHtmlSlimParser {
   bool allocationFailed_ = false;
   bool ioFailed_ = false;
   bool parseActive_ = false;
+  bool parseSuspended_ = false;
+  bool parseFinalInput_ = false;
+  bool (*yieldCheck_)(void*) = nullptr;
+  void* yieldContext_ = nullptr;
+  void yieldAfterCallback();
   void stopParsing();
   void failAllocation(const char* stage);
   bool checkMemory();
@@ -313,6 +318,10 @@ class ChapterHtmlSlimParser {
   void pushDecorationStyleEntry(CssTextDecoration defaultDecoration, const CssStyle& cssStyle);
   void emitHorizontalRule(const BlockStyle& blockStyle);
   // XML callbacks
+  static void XMLCALL startElementYielding(void* userData, const XML_Char* name, const XML_Char** atts);
+  static void XMLCALL endElementYielding(void* userData, const XML_Char* name);
+  static void XMLCALL characterDataYielding(void* userData, const XML_Char* s, int len);
+  static void XMLCALL defaultHandlerYielding(void* userData, const XML_Char* s, int len);
   static void XMLCALL startElement(void* userData, const XML_Char* name, const XML_Char** atts);
   static void XMLCALL characterData(void* userData, const XML_Char* s, int len);
   static void XMLCALL defaultHandlerExpand(void* userData, const XML_Char* s, int len);
@@ -378,7 +387,10 @@ class ChapterHtmlSlimParser {
     stopParsing();
   }
   bool beginParse();
-  ParseStatus parseStep();
+  // Cooperative yield is checked after complete XML callbacks. Expat retains
+  // the unconsumed input; callbacks/paragraph layout themselves remain atomic.
+  // The borrowed callback/context are used only during this call.
+  ParseStatus parseStep(bool (*yieldNow)(void*) = nullptr, void* context = nullptr);
   bool finishParse();  // flush the trailing page and tear down; false on OOM/stop
   void abortParse();   // tear down without flushing (error / abandon)
   // Safe from completePageFn; cleanup waits until the active callback returns.

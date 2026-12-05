@@ -302,6 +302,58 @@ TEST_F(ChapterHtmlSlimParserTest, MalformedXmlAndMissingFileAreNotOutOfMemory) {
   EXPECT_FALSE(parser.allocationFailed());
 }
 
+TEST_F(ChapterHtmlSlimParserTest, CallbackSuspensionResumesFinalInputWithoutLosingText) {
+  parser.completePageFn = [](auto, auto, auto, auto) {};
+  writeHtml("<html><body><p id='start'>中文 &amp; text <b>bold</b><br/>尾声</p></body></html>");
+  ASSERT_TRUE(parser.beginParse());
+  size_t yields = 0;
+  const auto yield = [](void* ctx) {
+    ++*static_cast<size_t*>(ctx);
+    return true;
+  };
+  bool sawSuspendedFinal = false;
+  bool done = false;
+  for (int step = 0; step < 1000; ++step) {
+    const auto status = parser.parseStep(yield, &yields);
+    ASSERT_NE(status, ChapterHtmlSlimParser::ParseStatus::Error);
+    ASSERT_NE(status, ChapterHtmlSlimParser::ParseStatus::OutOfMemory);
+    if (status == ChapterHtmlSlimParser::ParseStatus::Done) {
+      done = true;
+      break;
+    }
+    sawSuspendedFinal |= parser.parseFinalInput_ && parser.parseSuspended_;
+    EXPECT_EQ(parser.yieldCheck_, nullptr);  // Never borrow the caller between ticks.
+  }
+  ASSERT_TRUE(done);
+  EXPECT_TRUE(sawSuspendedFinal);
+  EXPECT_GT(yields, 5U);
+  ASSERT_TRUE(parser.finishParse());
+  std::string visible;
+  for (const auto& word : laidOutWords) visible += word;
+  EXPECT_EQ(visible, "中文&textbold尾声");
+}
+
+TEST_F(ChapterHtmlSlimParserTest, SuspendedInputCannotFinalizeAndStillHonorsStop) {
+  writeHtml("<html><body><p>not yet consumed</p></body></html>");
+  ASSERT_TRUE(parser.beginParse());
+  ASSERT_EQ(parser.parseStep([](void*) { return true; }), ChapterHtmlSlimParser::ParseStatus::More);
+  ASSERT_TRUE(parser.parseSuspended_);
+  EXPECT_FALSE(parser.finishParse());
+  parser.requestStop();
+  EXPECT_EQ(parser.parseStep(), ChapterHtmlSlimParser::ParseStatus::Error);
+  parser.abortParse();
+  EXPECT_FALSE(parser.parseSuspended_);
+}
+
+TEST_F(ChapterHtmlSlimParserTest, MalformedXmlStillFailsAfterRepeatedSuspension) {
+  writeHtml("<html><body><p>text</wrong></body></html>");
+  ASSERT_TRUE(parser.beginParse());
+  auto status = ChapterHtmlSlimParser::ParseStatus::More;
+  for (int step = 0; step < 1000 && status == ChapterHtmlSlimParser::ParseStatus::More; ++step)
+    status = parser.parseStep([](void*) { return true; });
+  EXPECT_EQ(status, ChapterHtmlSlimParser::ParseStatus::Error);
+}
+
 TEST_P(ChapterHtmlSlimParserTest, KeepsCssVerticalAlignAndInternalLinkMetadata) {
   const char* verticalAlign = GetParam();
   const char* expectedHref = "#note-target";
@@ -606,6 +658,38 @@ TEST_F(SectionMemoryTest, RejectsPreviousCompleteAndPartialPaginationVersions) {
     Section old(epub, 0, renderer);
     EXPECT_FALSE(old.loadSectionFile(spec));
   }
+}
+
+TEST_F(SectionMemoryTest, CallbackYieldingPreservesCompleteCacheAndVisibleText) {
+  std::string html = "<html><body>";
+  for (int i = 0; i < 90; ++i) html += "<p id='p" + std::to_string(i) + "'>中文 &amp; words <b>bold</b><br/>尾声</p>";
+  html += "<p><ruby>汉字<rt>han zi</rt></ruby><a href='#p0'>note</a></p></body></html>";
+  writeHtml(html);
+  spec.embeddedStyle = false;
+  {
+    Section full(epub, 0, renderer);
+    ASSERT_TRUE(full.createSectionFile(spec));
+  }
+  const auto path = epub->cachePath + "/sections/0.bin";
+  const auto read = [&] {
+    std::ifstream in(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+  };
+  const auto expected = read();
+  const auto words = laidOutWords;
+  const auto notes = collectedFootnotes;
+  laidOutWords.clear();
+  collectedFootnotes.clear();
+  Section incremental(epub, 0, renderer);
+  ASSERT_TRUE(incremental.startBuild(spec));
+  int steps = 0;
+  while (!incremental.isBuildComplete() && steps++ < 10000)
+    ASSERT_TRUE(incremental.buildSomeMore(1, [] { return true; }));
+  ASSERT_TRUE(incremental.isBuildComplete());
+  EXPECT_GT(steps, 90);
+  EXPECT_EQ(read(), expected);
+  EXPECT_EQ(laidOutWords, words);
+  EXPECT_EQ(collectedFootnotes, notes);
 }
 
 TEST_F(SectionMemoryTest, MixedChapterCacheMatchesVerifiedLayout) {

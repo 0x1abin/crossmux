@@ -538,10 +538,20 @@ bool Section::buildSomeMore(const int maxPages, bool (*yieldNow)()) {
   // Pace on pages laid out by THIS build, not pageCount: during a rebuild over a partial,
   // pageCount stays pinned at the partial's watermark until the build passes it, which
   // would otherwise turn one "small" chunk into a blocking rebuild of the whole watermark.
-  const int startCount = builtPageCount_;
+  struct YieldContext {
+    Section* section;
+    int startCount;
+    int maxPages;
+    bool (*yieldNow)();
+  } context{this, builtPageCount_, maxPages, yieldNow};
+  const auto shouldYield = [](void* opaque) {
+    const auto& ctx = *static_cast<const YieldContext*>(opaque);
+    return (ctx.maxPages > 0 && ctx.section->builtPageCount_ - ctx.startCount >= ctx.maxPages) ||
+           (ctx.yieldNow && ctx.yieldNow());
+  };
   for (;;) {
     reclaimLayoutCaches(renderer, "parse batch");
-    const auto status = build_->parser->parseStep();
+    const auto status = build_->parser->parseStep(shouldYield, &context);
     switch (status) {
       case ChapterHtmlSlimParser::ParseStatus::OutOfMemory:
         buildError_ = BuildError::OutOfMemory;
@@ -553,7 +563,7 @@ bool Section::buildSomeMore(const int maxPages, bool (*yieldNow)()) {
         return finalizeBuild();
       case ChapterHtmlSlimParser::ParseStatus::More:
         // Yield once we've laid out the requested number of pages.
-        if ((maxPages > 0 && (builtPageCount_ - startCount) >= maxPages) || (yieldNow && yieldNow())) {
+        if ((maxPages > 0 && (builtPageCount_ - context.startCount) >= maxPages) || (yieldNow && yieldNow())) {
           build_->bytesConsumed = build_->parser->parseBytesConsumed();
           return true;
         }
