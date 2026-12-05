@@ -109,8 +109,9 @@ class Section {
   bool startBuild(const ReaderRenderSpec& spec, const std::function<void()>& popupFn = nullptr);
   // Lay out up to maxPages more pages (maxPages <= 0 = build to completion). Returns
   // false on error (the build is abandoned). Sets isBuildComplete() when finished.
-  // yieldNow, when given, is asked after every parse step (1 KB of HTML, whose callbacks may
-  // lay out and write several pages); true ends the call early so the caller can serve input.
+  // Page quota and yieldNow are checked at complete XML callback boundaries,
+  // suspending Expat without discarding buffered input. An individual callback
+  // can still lay out a long paragraph; this is not a hard execution-time bound.
   // The next call resumes where this one left off.
   bool buildSomeMore(int maxPages, bool (*yieldNow)() = nullptr);
   bool isBuilding() const { return static_cast<bool>(build_); }

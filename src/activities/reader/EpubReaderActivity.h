@@ -194,8 +194,6 @@ class EpubReaderActivity final : public ReaderActivity {
   int lastSavedPage = -1;
   int lastSavedPageCount = -1;
 
-  static constexpr int BUILD_PAGES_PER_CHUNK = 8;
-  static constexpr int BACKGROUND_BUILD_PAGES_PER_TICK = 2;
   static constexpr size_t BACKGROUND_BUILD_MIN_FREE_HEAP = 32 * 1024;
   static constexpr size_t BACKGROUND_BUILD_MIN_MAX_ALLOC = 16 * 1024;
   // Requires the render lock; heap admission is checked separately by the build tick.
@@ -211,14 +209,11 @@ class EpubReaderActivity final : public ReaderActivity {
   ReaderRenderSpec effectiveRenderSpec(uint16_t width, uint16_t height) const;
   bool handleBuildFailure(const char* stage, Section::BuildError error);
   bool buildHeapPaused = false;
-  // One bounded build step on the loop task, in a frame whose input did nothing. Lays out about
-  // BACKGROUND_BUILD_PAGES_PER_TICK pages (one 1 KB parse step may add more) and hands the loop
-  // back as soon as a button is down, so a short press is seen before more pages are built.
+  // One cooperative build tick after input, under RenderLock. Page/time limits
+  // are checked between parser steps; a single step or finalization may take longer.
   void backgroundBuildTick();
+  void idleFontPrewarmTick();
   bool anyButtonPressed() const;
-  // A background build failed in this spine. The error would likely recur, so from then on the
-  // spine is built only as far as the reader goes; pages from earlier build steps stay readable.
-  int backgroundBuildFailedSpine = -1;
   // Bluetooth page turner: every chapter build stops the radio until the chapter is built and its
   // page is shown. False: the radio still holds or is taking the heap, and the build must not run.
   std::atomic<bool> radioReleasedForBuild{false};
