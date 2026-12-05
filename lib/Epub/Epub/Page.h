@@ -145,6 +145,8 @@ class Page {
   void renderImages(GfxRenderer& renderer, int fontId, int xOffset, int yOffset) const;
   void renderWithImagePlaceholders(GfxRenderer& renderer, int fontId, int xOffset, int yOffset) const;
   void extractImagesNeedingDecode();
+  // True only if cold images exist and all cold decoders support cache-only cancellation.
+  bool canWarmImages() const;
   bool warmImages(GfxRenderer& renderer, int xOffset, int yOffset, CancelCheck cancellation);
   void cacheImagesNeedingDecode(GfxRenderer& renderer, int xOffset, int yOffset);
   bool serialize(HalFile& file) const;

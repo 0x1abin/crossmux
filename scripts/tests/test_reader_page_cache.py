@@ -541,11 +541,14 @@ struct Element{virtual ~Element()=default;virtual int getTag(){return 0;}};
 struct PageImage:Element{Block block;int xPos=0,yPos=0;int getTag()override{return TAG_PageImage;}Block& getImageBlock(){return block;}};
 struct Page{
  std::vector<std::unique_ptr<Element>> elements;
+ bool eligible=true;
+ bool canWarmImages()const{return eligible;}
  bool warmImages(GfxRenderer&,int,int,CancelCheck);
 };
 """ + method(page, 'bool Page::warmImages(') + r"""
 int main(){
  GfxRenderer renderer;Page page;
+ page.eligible=false;assert(!page.warmImages(renderer,0,0,cancel));page.eligible=true;
  auto a=std::make_unique<PageImage>();auto* first=a.get();page.elements.push_back(std::move(a));
  auto b=std::make_unique<PageImage>();auto* second=b.get();page.elements.push_back(std::move(b));
  first->block.stopExtract=true;

@@ -81,21 +81,32 @@ class EpubReaderActivity final : public ReaderActivity {
   // Which slot the hit test matched, so the three plane copies in renderContents()
   // read the same slot the test looked at rather than assuming slot 0.
   int pageCacheLiveSlot_ = 0;
-  ReaderPageCacheKey renderedPageKey_;
-  uint32_t sectionGeneration_ = 0;
-  uint32_t renderEpoch_ = 0;
   bool pageCacheFailed_ = false;
 #ifdef ENABLE_CHINESE_VERSION
   uint32_t pageCacheMissingCodepoint_[kPageCacheSlots] = {};
 #endif
 
   bool pageCacheEligible() const;
-  ReaderPageCacheKey pageCacheKey(int page, int top, int right, int bottom, int left) const;
   uint32_t idleRenderDelayMs() const override;
   void renderIdle(uint32_t generation) override;
   // Build one page into one cache slot; only called from renderIdle().
   bool buildPageCacheSlot(int slot, const ReaderPageCacheKey& key, uint32_t generation);
   void freePageCache();
+#endif
+
+#if FREEINK_DEVICE_READPICO || FREEINK_DEVICE_METALIO_EINK4_PLUS
+  ReaderPageCacheKey renderedPageKey_;
+  uint32_t sectionGeneration_ = 0;
+  uint32_t renderEpoch_ = 0;
+  ReaderPageCacheKey pageCacheKey(int page, int top, int right, int bottom, int left) const;
+#endif
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  // One lazy PSRAM-only backup: never charge internal RAM or allocate text planes.
+  memory::ByteBuffer imagePrewarmStash_;
+  uint32_t idleRenderDelayMs() const override { return 400; }
+  void renderIdle(uint32_t generation) override { renderImageIdle(generation); }
+  void renderImageIdle(uint32_t generation);
+  void freeImagePrewarm();
 #endif
 
   bool bookmarkRemoved = false;
