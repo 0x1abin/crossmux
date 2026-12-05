@@ -6,7 +6,27 @@
 #include <Serialization.h>
 #include <Utf8.h>
 
+#include <string_view>
+
 namespace {
+
+// Only these decoders implement cache-only output and cooperative cancellation.
+// Keep GIF on its foreground path; its converter writes directly to a frame.
+bool canWarmImagePath(const std::string& path) {
+  const auto dot = path.rfind('.');
+  if (dot == std::string::npos) return false;
+  const auto ext = std::string_view(path).substr(dot);
+  const auto matches = [&](const std::string_view suffix) {
+    if (ext.size() != suffix.size()) return false;
+    for (size_t i = 0; i < ext.size(); ++i) {
+      char c = ext[i];
+      if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+      if (c != suffix[i]) return false;
+    }
+    return true;
+  };
+  return matches(".png") || matches(".jpg") || matches(".jpeg");
+}
 
 template <typename Predicate>
 void renderFilteredPageElements(const std::vector<std::unique_ptr<PageElement>>& elements, GfxRenderer& renderer,
@@ -365,7 +385,20 @@ void Page::cacheImagesNeedingDecode(GfxRenderer& renderer, const int xOffset, co
   }
 }
 
+bool Page::canWarmImages() const {
+  bool cold = false;
+  for (const auto& element : elements) {
+    if (element->getTag() != TAG_PageImage) continue;
+    const auto& block = static_cast<const PageImage&>(*element).getImageBlock();
+    if (!block.needsDecode()) continue;
+    if (!canWarmImagePath(block.getImagePath())) return false;
+    cold = true;
+  }
+  return cold;
+}
+
 bool Page::warmImages(GfxRenderer& renderer, int xOffset, int yOffset, CancelCheck cancellation) {
+  if (!canWarmImages()) return false;
   for (auto& element : elements) {
     if (cancellation.isCancelled()) return false;
     if (element->getTag() != TAG_PageImage) continue;

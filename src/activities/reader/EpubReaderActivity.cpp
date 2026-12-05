@@ -1,3 +1,4 @@
+#include <HalMemory.h>
 #include "EpubReaderActivity.h"
 
 #include <BlePageTurner.h>
@@ -357,6 +358,9 @@ void EpubReaderActivity::onExit() {
 #if FREEINK_DEVICE_READPICO
   // Four frames of PSRAM; the reader is the only owner and gives them back here.
   freePageCache();
+#endif
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  freeImagePrewarm();
 #endif
   showPendingAchievementPopups(renderer);
   ReaderActivity::onExit();
@@ -2287,7 +2291,7 @@ void EpubReaderActivity::renderBook() {
       return;
     }
 
-#if FREEINK_DEVICE_READPICO
+#if FREEINK_DEVICE_READPICO || FREEINK_DEVICE_METALIO_EINK4_PLUS
     ++sectionGeneration_;
 #endif
     const bool cacheLoaded = section->loadSectionFile(renderSpec);
@@ -2746,6 +2750,66 @@ void EpubReaderActivity::rememberCurrentContentOffset() {
   }
 }
 
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+void EpubReaderActivity::freeImagePrewarm() { imagePrewarmStash_.reset(); }
+
+void EpubReaderActivity::renderImageIdle(const uint32_t generation) {
+  const GfxRenderer::PixelScope physical(renderer);
+  const auto cancelled = [&] { return activityManager.idleRenderCancelled(generation); };
+  // A single best-effort pass after 400 ms. An unfinished section is skipped;
+  // no rearming or extra task competes with its cooperative layout builder.
+  if (cancelled() || !section || section->isBuilding() || !renderer.hasFrameBuffer() ||
+      activityManager.isSwitchPending() || overlay != Overlay::None || fontPromptState != FontPromptState::Idle ||
+      pageBufferStale)
+    return;
+  const auto& layout = renderedPageKey_;
+  if (layout != pageCacheKey(section->currentPage, layout.top, layout.right, layout.bottom, layout.left) ||
+      layout.page + 1 >= static_cast<int>(section->pageCount))
+    return;
+  const size_t bytes = renderer.getBufferSize();
+  if (!bytes) return;
+  const auto hasHeadroom = [&] {
+    const auto internal = HalMemory::getInternalHeap();
+    return internal.freeBytes >= 64 * 1024 && internal.largestBlockBytes >= 32 * 1024 &&
+           memory::psramHasHeadroom(imagePrewarmStash_ ? 0 : bytes, imagePrewarmStash_ ? 0 : bytes, 16 * 1024);
+  };
+  if (!hasHeadroom()) return;
+  auto page = section->loadPage(layout.page + 1);
+  if (!page || cancelled() || !page->canWarmImages() || !hasHeadroom()) return;
+  if (!imagePrewarmStash_) {
+    // Runtime-sized frame (~104 KiB) exceeds the task stack. The capability
+    // allocator deliberately has no internal fallback; reuse until onExit().
+    imagePrewarmStash_ = memory::makePsramByteBufferUninitializedNoThrow(bytes);
+    if (!imagePrewarmStash_) {
+      LOG_ERR("ERS", "Image prewarm: PSRAM backup allocation failed (%u B)", static_cast<unsigned>(bytes));
+      return;
+    }
+  }
+  if (cancelled()) return;
+  if (!hasHeadroom()) {
+    freeImagePrewarm();
+    return;
+  }
+  auto* live = renderer.getFrameBuffer();
+  memcpy(imagePrewarmStash_.get(), live, bytes);
+  const auto mode = renderer.getRenderMode();
+  const ScopedCleanup restore{[&] {
+    renderer.setRenderMode(mode);
+    memcpy(live, imagePrewarmStash_.get(), bytes);
+    ImageBlock::releaseRenderCache();
+  }};
+  uint32_t idleGeneration = generation;
+  const CancelCheck cancellation{&idleGeneration, [](void* context) {
+                                   return activityManager.idleRenderCancelled(*static_cast<uint32_t*>(context));
+                                 }};
+  const auto started = millis();
+  GfxRenderer::FrameBufferLoan loan(renderer);
+  const bool ready = page->warmImages(renderer, layout.left, layout.top, cancellation);
+  LOG_DBG("ERS", "Plus image prewarm: page=%d ready=%d cancelled=%d time=%lums", layout.page + 1, ready,
+          cancellation.isCancelled(), millis() - started);
+}
+#endif
+
 #if FREEINK_DEVICE_READPICO
 bool EpubReaderActivity::pageCacheEligible() const {
   // No !section->isBuilding() here, deliberately. The page cache renders ONE page --
@@ -2764,6 +2828,9 @@ bool EpubReaderActivity::pageCacheEligible() const {
          renderer.supportsTextOnlyCombinedBase();
 }
 
+#endif
+
+#if FREEINK_DEVICE_READPICO || FREEINK_DEVICE_METALIO_EINK4_PLUS
 ReaderPageCacheKey EpubReaderActivity::pageCacheKey(const int page, const int top, const int right, const int bottom,
                                                     const int left) const {
   return {
@@ -2786,6 +2853,9 @@ ReaderPageCacheKey EpubReaderActivity::pageCacheKey(const int page, const int to
       .guideOffset = SETTINGS.readingGuideLineOffset};
 }
 
+#endif
+
+#if FREEINK_DEVICE_READPICO
 uint32_t EpubReaderActivity::idleRenderDelayMs() const { return pageCacheFailed_ ? 0 : 400; }
 
 void EpubReaderActivity::freePageCache() {
@@ -3077,6 +3147,11 @@ bool EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
   renderedPageKey_.renderEpoch = renderEpoch_;
 #else
   [[maybe_unused]] constexpr bool pageCacheHit = false;
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  ++renderEpoch_;
+  renderedPageKey_ = pageCacheKey(section ? section->currentPage : -1, orientedMarginTop, orientedMarginRight,
+                                   orientedMarginBottom, orientedMarginLeft);
+#endif
 #endif
   std::optional<FontCacheManager::PrewarmScope> prewarmScope;
   // A hit copies finished pixels; it does not need reader glyphs or a scan pass.
