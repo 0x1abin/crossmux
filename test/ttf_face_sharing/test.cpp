@@ -27,6 +27,30 @@ int main(int argc, char** argv) {
   TtfEpdFont master;
   master.addResidentSource(TtfEpdFont::Regular, bytes.data(), bytes.size());
   assert(master.load(12, true, 4096, 64, true));
+  // Adapter output must retain the old two-load metrics and packed pixels.
+  for (uint8_t style = 0; style < 4; ++style) {
+    assert(master.build("Aj ", style));
+    auto& face = master.faces_[style];
+    for (uint32_t cp : {65u, 106u, 32u}) {
+      const EpdGlyph* glyph = master.family().getGlyph(cp, static_cast<EpdFontFamily::Style>(style));
+      assert(glyph);
+      freeink::font::FtFont::GlyphMetrics metrics;
+      const auto gid = face.ft->glyphId(cp);
+      assert(face.ft->metricsGlyph26_6(gid, master.size26_6_, metrics));
+      const auto* bitmap = face.ft->rasterizeGlyph26_6(gid, master.size26_6_);
+      assert(bitmap);
+      assert(glyph->advanceX == static_cast<uint16_t>(metrics.advance26_6 / 4));
+      if (bitmap->width && bitmap->height) {
+        assert(glyph->width == bitmap->width && glyph->height == bitmap->height);
+        assert(glyph->left == bitmap->xoff && glyph->top == -bitmap->yoff);
+        for (size_t i = 0; i < size_t(bitmap->width) * bitmap->height; ++i) {
+          const auto packed = face.bmp[glyph->dataOffset + i / 2];
+          assert(((packed >> ((1 - (i & 1)) * 4)) & 15) == (bitmap->pixels[i] >> 4));
+        }
+      } else
+        assert(glyph->dataLength == 0);
+    }
+  }
   {
     TtfEpdFont small, large, nested;
     assert(small.loadVariantOf(master, 10, true, 4096, 64));

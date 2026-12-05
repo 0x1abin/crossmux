@@ -391,13 +391,13 @@ const EpdGlyph* TtfEpdFont::faultGlyph(Face& f, const uint32_t cp) {
   const size_t faceIdx = static_cast<size_t>(&f - faces_);
   FaceLock lock(master_ ? master_ : this, faceIdx);
 
-  // The metrics pass costs a second glyph load per miss, but retains the
-  // fractional advance; GlyphBitmap.advance is whole pixels. Truncate to 12.4
+  // Share one glyph load for pixels and the fractional linear advance.
+  // GlyphBitmap.advance is whole pixels. Truncate to 12.4
   // below so only the renderer rounds advance + kerning to whole pixels.
   const uint32_t size26_6 = f.owner->size26_6_;
   freeink::font::FtFont::GlyphMetrics gm;
-  const bool haveMetrics = f.ft->metricsGlyph26_6(gid, size26_6, gm);
-  const freeink::font::GlyphBitmap* g = f.ft->rasterizeGlyph26_6(gid, size26_6);
+  bool haveMetrics = false;
+  const freeink::font::GlyphBitmap* g = f.ft->rasterizeGlyphWithMetrics26_6(gid, size26_6, gm, haveMetrics);
   uint32_t px = (g && g->pixels) ? static_cast<uint32_t>(g->width) * g->height : 0;
   size_t bytes = px ? (f.fourBit ? (px + 1) / 2 : (f.twoBit ? (px + 3) / 4 : (px + 7) / 8)) : 0;
   if (bytes > f.cap) {
