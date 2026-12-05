@@ -1,4 +1,3 @@
-#include <HalMemory.h>
 #include "EpubReaderActivity.h"
 
 #include <BlePageTurner.h>
@@ -11,6 +10,7 @@
 #include <HalDisplay.h>
 #include <HalFrontlight.h>
 #include <HalGPIO.h>
+#include <HalMemory.h>
 #include <HalStorage.h>
 #include <I18n.h>
 #include <Logging.h>
@@ -3150,7 +3150,7 @@ bool EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
 #if FREEINK_DEVICE_METALIO_EINK4_PLUS
   ++renderEpoch_;
   renderedPageKey_ = pageCacheKey(section ? section->currentPage : -1, orientedMarginTop, orientedMarginRight,
-                                   orientedMarginBottom, orientedMarginLeft);
+                                  orientedMarginBottom, orientedMarginLeft);
 #endif
 #endif
   std::optional<FontCacheManager::PrewarmScope> prewarmScope;
