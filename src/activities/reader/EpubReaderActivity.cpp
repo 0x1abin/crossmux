@@ -10,6 +10,7 @@
 #include <HalDisplay.h>
 #include <HalFrontlight.h>
 #include <HalGPIO.h>
+#include <HalMemory.h>
 #include <HalStorage.h>
 #include <I18n.h>
 #include <Logging.h>
@@ -50,6 +51,7 @@
 #include "ProgressMapper.h"
 #include "QrDisplayActivity.h"
 #include "ReaderActivity.h"
+#include "ReaderFontCachePolicy.h"
 #include "ReaderFontSizes.h"
 #include "ReaderLineSpacing.h"
 #include "ReaderToolbarUi.h"
@@ -242,6 +244,21 @@ uint8_t getStatsChapterProgressPercent(const int currentPage, const int pageCoun
 // A button contact is closed right now. Reads the Xteink ADC ladder, power pin, and T5S3 expander
 // key only; on other boards a press stops the build once the loop has debounced it.
 bool buttonContactClosed() { return gpio.rawInputActive(); }
+
+bool retainRoutineFontCaches() {
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS && defined(BOARD_HAS_PSRAM)
+  const auto internal = HalMemory::getInternalHeap();
+  const auto psram = HalMemory::getPsramHeap();
+  const bool retain = readerfontcache::retainFontCaches(true, internal.freeBytes, internal.largestBlockBytes,
+                                                        psram.freeBytes, psram.largestBlockBytes);
+  LOG_DBG("ERS", "Routine font cache %s: internal=%u/%u PSRAM=%u/%u (free/largest)", retain ? "keep" : "reclaim",
+          static_cast<unsigned>(internal.freeBytes), static_cast<unsigned>(internal.largestBlockBytes),
+          static_cast<unsigned>(psram.freeBytes), static_cast<unsigned>(psram.largestBlockBytes));
+  return retain;
+#else
+  return false;
+#endif
+}
 
 // Only single-page selections can be restored: the reader moves to the end page
 // after a clipping, so a multi-page range can no longer be mapped back.
@@ -2371,7 +2388,7 @@ void EpubReaderActivity::renderBook() {
           // demand after the build. Skipped for cpfont/builtin reading: the
           // release drops the persistent advance table and mini tables, which
           // would force SD metric re-reads on every fresh chapter for no gain.
-          if (!renderer.getTtfFonts().empty()) {
+          if (!renderer.getTtfFonts().empty() && !retainRoutineFontCaches()) {
             if (auto* fcm = renderer.getFontCacheManager()) {
               fcm->releaseSdFontCaches();
             }
@@ -3034,7 +3051,7 @@ bool EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
     // Lend the fixed framebuffer to the large JPEG/PNG decoder while it streams
     // the cold image into .pxc. Formal rendering happens after the loan ends.
     fcm->clearCache();
-    fcm->releaseSdFontCaches();
+    if (!retainRoutineFontCaches()) fcm->releaseSdFontCaches();
     {
       GfxRenderer::FrameBufferLoan loan(renderer);
       page->extractImagesNeedingDecode();
