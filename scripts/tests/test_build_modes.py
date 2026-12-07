@@ -24,13 +24,14 @@ class BuildModesTest(unittest.TestCase):
         development = {
             'default', 'sticky', 'x4pro', 'papermono', 'eego_a4', 'murphy_m4',
             'waveshare_epaper_397', 'metalio_eink4', 'readpico', 'x4c', 'lilygo_t5s3', 'picco',
+            'metalio_eink4_plus',
         }
         simulators = {
             'simulator', 'simulator_x3', 'simulator_sticky', 'simulator_eego_a4',
             'simulator_murphy_m4', 'simulator_readpico',
         }
         released = {environment for target in TARGETS.values() for environment in target['environments'].values()}
-        self.assertEqual(len(released), 18)
+        self.assertEqual(len(released), 19)
         self.assertEqual(
             {name.removeprefix('env:') for name in self.config.sections() if name.startswith('env:')},
             development | simulators | released,
@@ -48,6 +49,8 @@ class BuildModesTest(unittest.TestCase):
                 self.assertIn('${' + mode_section + '.build_flags}', environment['build_flags'])
                 self.assertNotIn('CROSSPOINT_VERSION', environment['build_flags'])
         for target in TARGETS.values():
+            if 'stable' not in target['environments']:
+                continue
             stable = self.config['env:' + target['environments']['stable']]['extends'].split(', ')[0]
             nightly = self.config['env:' + target['environments']['nightly']]['extends'].split(', ')[0]
             self.assertEqual(stable, nightly)
