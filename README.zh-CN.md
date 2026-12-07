@@ -11,7 +11,7 @@
 ## 核心功能
 
 - **阅读与书库**：EPUB、TXT、XTC/XTCH 和图片，章节导航、书签、词典、自定义字体、阅读背景，以及 KOReader 进度同步。
-- **无线功能**：浏览器传书与设置、Calibre 无线连接、OPDS 下载、WebDAV 和设备 OTA 更新。
+- **无线功能**：浏览器传书与设置、Calibre 无线连接、OPDS 下载、WebDAV 和设备 OTA 更新。 所有主题均从“文件传输 → OPDS 浏览器”进入；在目录中按住返回键一秒后松开，可回到主菜单。
 - **Apps 应用中心**：数独、五子棋、中国象棋、扫雷、2048、电子木鱼、Ugly Avatar 等轻量游戏与工具。[应用说明](./src/activities/apps/README.md)。
 - **AirPage**：扫码上传内容，通过手动刷新或前台实时投送显示 BMP/JPEG 图片，也可将图片设为休眠画面。[操作与联网行为](./src/activities/apps/README.md#airpage)。
 - **微信读书**：扫码登录、浏览书架、下载 EPUB 离线阅读和同步进度，在 China 内容区显示。[微信读书说明](./src/activities/apps/weread/README.md)。
@@ -32,9 +32,10 @@
 | Murphy M4 | ESP32-S3 | Nightly |
 | Waveshare ePaper 3.97 | ESP32-S3 | Nightly |
 | [Metalio E-Ink 4](./docs/engineering/metalio-eink4.md) | ESP32-S3 | Stable、Nightly |
+| [Metalio E-Ink4 Plus](./docs/engineering/metalio-eink4-plus.md) | ESP32-S31 | Nightly |
 | [Read Pico（小纸 Pico）](./docs/engineering/read-pico.md) | ESP32-S3 | Nightly |
 
-正式版仅发布 X3/X4、Sticky、X4 Pro 和 Metalio E-Ink 4 四个目标；Nightly 发布九个目标。本地 Stable 构建模式不代表具备正式发布资格，实际可下载版本以所选区域目录为准。配置支持不代表实机验收完成。每个 S3 目标使用独立固件。X4 Classic（`x4c`）、[LilyGo T5 S3 4.7 PRO/Lite](./docs/engineering/lilygo-t5s3.md)（`lilygo_t5s3`）和 BOOX Picco（`picco`）仅提供开发构建。各设备限制见[设备变体说明](./docs/engineering/device-variants.md)。
+正式版仅发布 X3/X4、Sticky、X4 Pro 和 Metalio E-Ink 4 四个目标。Nightly 发布十个目标。本地 Stable 构建模式不代表具备正式发布资格，实际可下载版本以所选区域目录为准。配置支持不代表实机验收完成。S3 和 S31 均按板型选择固件。X4 Classic（`x4c`）、[LilyGo T5 S3 4.7 PRO/Lite](./docs/engineering/lilygo-t5s3.md)（`lilygo_t5s3`）和 BOOX Picco（`picco`）仅提供开发构建。各设备限制见[设备变体说明](./docs/engineering/device-variants.md)。
 
 正式版本使用 [Stable](https://github.com/0x1abin/crossmux/releases/tag/stable)，开发版本使用 [Nightly](https://github.com/0x1abin/crossmux/releases/tag/nightly)，两渠道采用相同的打包规则，发布目标名单分别维护。[目标表](./scripts/nightly_targets.py) 定义渠道与产物名称；[发布架构](./docs/engineering/firmware-release.md) 说明打包与 OTA。当前源码版本及构建环境以 [platformio.ini](./platformio.ini) 为准。
 
@@ -81,7 +82,15 @@ pio run -e gh_release
 pio run -e gh_release -t upload
 ```
 
-应用固件位于 `.pio/build/<环境>/firmware.bin`。仓库配置共 36 个构建入口：九个硬件目标各有本地 Dev、Stable、Nightly 模式，另有三个仅开发板型和六个模拟器；只有上表四个目标具备正式发布资格。版本与 Git 哈希自动生成：Stable 为 `<基础版本>`，Nightly 为 `<基础版本>-rc+<7位SHA>`，Dev 为 `<基础版本>-dev-<分支>-<7位SHA>`。其它板型见[构建文档](./docs/engineering/build-system.md)。
+应用固件位于 `.pio/build/<环境>/firmware.bin`。构建时自动生成版本与 Git 哈希：Stable 为 `<基础版本>`，Nightly 为 `<基础版本>-rc+<7位SHA>`，Dev 为 `<基础版本>-dev-<分支>-<7位SHA>`。构建环境见[构建文档](./docs/engineering/build-system.md)。
+
+Metalio E-Ink4-Plus（ESP32-S31）使用独立工具链，需 PlatformIO Core 6.2 或以上：
+
+```sh
+PLATFORMIO_CORE_DIR=/tmp/crossmux-s31-pio PLATFORMIO_BUILD_DIR=.pio/build-s31 pio run -e metalio_eink4_plus
+```
+
+Nightly 构建使用 `metalio_eink4_plus_nightly`。首次安装的备份和验证要求见[设备指南](./docs/engineering/metalio-eink4-plus.md)。
 
 X4 Pro 与 Metalio E-Ink 4 构建命令：
 
