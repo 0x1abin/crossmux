@@ -244,6 +244,15 @@ uint8_t getStatsChapterProgressPercent(const int currentPage, const int pageCoun
 // key only; on other boards a press stops the build once the loop has debounced it.
 bool buttonContactClosed() { return gpio.rawInputActive(); }
 
+// Only single-page selections can be restored: the reader moves to the end page
+// after a clipping, so a multi-page range can no longer be mapped back.
+ClipSelectionActivity::Selection lookupReturnSelectionFor(const ClippingResult& clipping) {
+  if (clipping.startPageOffset != clipping.endPageOffset) return {};
+  // The restored cursor lands on lastWord, so make that the end the user was extending.
+  if (clipping.cursorAtStart) return {0, 0, clipping.endWordIndex, clipping.startWordIndex, true};
+  return {0, 0, clipping.startWordIndex, clipping.endWordIndex, true};
+}
+
 }  // namespace
 
 bool EpubReaderActivity::needsPartialRebuild() const {
@@ -384,6 +393,7 @@ bool EpubReaderActivity::loadBook() {
     return false;
   }
   epub = std::move(loadedEpub);
+  vocabularyMetadata.reset();
 
   ImageBlock::clearSessionRenderFailures();
   ImageBlock::setExtractor(epub.get(), [](void* ctx, const char* src, const char* dest, CancelCheck cancellation) {
@@ -717,6 +727,7 @@ void EpubReaderActivity::backgroundBuildTick() {
 
 void EpubReaderActivity::openDictionaryWordSelect() {
   if (SETTINGS.dictionaryName[0] == '\0') {
+    pendingLookupSelection = {};
     showDictionaryMessage = true;
     dictionaryMessageTime = millis();
     requestUpdate();
@@ -727,6 +738,8 @@ void EpubReaderActivity::openDictionaryWordSelect() {
 
 void EpubReaderActivity::startClipSelection(const int initialX, const int initialY,
                                             const ClipSelectionActivity::Mode mode) {
+  const auto restoreSelection = pendingLookupSelection;
+  pendingLookupSelection = {};
   if (!section || !epub || section->currentPage < 0 || section->currentPage >= section->pageCount) return;
 
   invalidateClippingRender();
@@ -781,6 +794,7 @@ void EpubReaderActivity::startClipSelection(const int initialX, const int initia
 
   auto activity = makeUniqueNoThrow<ClipSelectionActivity>(renderer, mappedInput, std::move(pages), marginLeft,
                                                            marginTop, initialX, initialY, mode);
+  if (activity && restoreSelection.valid) activity->setInitialSelection(restoreSelection);
   if (!activity) {
     LOG_ERR("CLIP", "Failed to allocate clipping selection activity");
     requestUpdate();
@@ -819,16 +833,46 @@ void EpubReaderActivity::startClipSelection(const int initialX, const int initia
       }
       int top, right, bottom, left;
       renderer.getOrientedViewableTRBL(&top, &right, &bottom, &left);
-      auto lookup = makeUniqueNoThrow<DictionaryWordSelectActivity>(renderer, mappedInput, std::move(page),
-                                                                    left + SETTINGS.screenMargin,
-                                                                    top + SETTINGS.screenMargin, clipping.text);
+      std::string chapter = chapterTitle;
+      if (section && currentSpineIndex == spineIndex) {
+        // TOC anchors are indexed by rendered page, not by the selected word's offset.
+        // Multiple chapter anchors on one page cannot be distinguished here.
+        const int selectedTocIndex = section->getTocIndexForPage(startPage);
+        if (selectedTocIndex >= 0) chapter = epub->getTocItem(selectedTocIndex).title;
+      }
+      VocabularyContext vocabulary;
+      vocabulary.title = std::move(bookTitle);
+      vocabulary.author = std::move(author);
+      vocabulary.chapter = std::move(chapter);
+      vocabulary.page = startPage + 1;
+      vocabulary.spine = spineIndex;
+      vocabulary.startOffset = clipping.startOffset;
+      if (SETTINGS.vocabularyHistoryEnabled && !vocabularyMetadata) {
+        auto metadata = makeUniqueNoThrow<Epub::SyncMetadata>();
+        if (!metadata) {
+          LOG_ERR("VOCAB", "OOM: book metadata (%u bytes)", static_cast<unsigned>(sizeof(Epub::SyncMetadata)));
+        } else if (epub->loadSyncMetadata(*metadata)) {
+          vocabularyMetadata = std::move(metadata);
+        }
+      }
+      if (vocabularyMetadata) {
+        vocabulary.series = vocabularyMetadata->series;
+        vocabulary.seriesIndex = vocabularyMetadata->seriesIndex;
+      }
+      auto lookup = makeUniqueNoThrow<DictionaryWordSelectActivity>(
+          renderer, mappedInput, std::move(page), left + SETTINGS.screenMargin, top + SETTINGS.screenMargin,
+          clipping.text, std::move(vocabulary));
       if (!lookup) {
         LOG_ERR("CLIP", "OOM: dictionary lookup activity");
         requestUpdate();
         return;
       }
+      lookupReturnSelection = lookupReturnSelectionFor(clipping);
       startActivityForResult(std::move(lookup), [this](const ActivityResult& result) {
-        if (!result.isCancelled && !mappedInput.hasTouch()) openDictionaryWordSelect();
+        if (!result.isCancelled && !mappedInput.hasTouch()) {
+          pendingLookupSelection = lookupReturnSelection;
+          openDictionaryWordSelect();
+        }
       });
       return;
     }
@@ -966,6 +1010,7 @@ void EpubReaderActivity::openClippings() {
 }
 
 void EpubReaderActivity::loop() {
+  const GfxRenderer::PixelScope physical(renderer);
   if (loadFailurePopup.isActive()) {
     loadFailurePopup.handleInput(mappedInput, [this] { requestUpdate(); });
     return;
@@ -1133,6 +1178,7 @@ void EpubReaderActivity::loop() {
   }
 
   switch (mappedInput.homeButtonAction()) {
+    case HomeButtonAction::FileBrowser:
     case HomeButtonAction::ReaderMenu:
     case HomeButtonAction::Bookmark:
     case HomeButtonAction::Sync:
@@ -2255,12 +2301,17 @@ void EpubReaderActivity::renderBook() {
       (statusBarHeight == 0 || statusBarHeight == UITheme::getInstance().getProgressBarHeight())) {
     bottomReserve += UITheme::getInstance().getMetrics().statusBarVerticalMargin;
   }
-  if (UiHighDpiProfile::enabled && (SETTINGS.statusBarSpec().textLaneVisible() || automaticPageTurnActive)) {
-    // Reuse the footer's unused top space while keeping a gap above its text.
-    bottomReserve -=
-        std::max(0, UITheme::getStatusBarTextTopPadding(renderer) - UiHighDpiProfile::readerContentStatusGap);
+  bottomReserve = renderer.toNativeUiLength(bottomReserve);
+  if (UITheme::getInstance().hasMainTabs()) {
+    if (UiHighDpiProfile::enabled && (SETTINGS.statusBarSpec().textLaneVisible() || automaticPageTurnActive)) {
+      // INX retains its existing footer gap and high-DPI space reuse.
+      bottomReserve -=
+          std::max(0, UITheme::getStatusBarTextTopPadding(renderer) - UiHighDpiProfile::readerContentStatusGap);
+    }
+    orientedMarginBottom += std::max(static_cast<int>(SETTINGS.screenMargin), bottomReserve);
+  } else {
+    orientedMarginBottom += SETTINGS.screenMargin + bottomReserve;
   }
-  orientedMarginBottom += std::max(static_cast<int>(SETTINGS.screenMargin), bottomReserve);
 
   const uint16_t viewportWidth = renderer.getScreenWidth() - orientedMarginLeft - orientedMarginRight;
   const uint16_t viewportHeight = renderer.getScreenHeight() - orientedMarginTop - orientedMarginBottom;
@@ -2792,6 +2843,7 @@ void EpubReaderActivity::freePageCache() {
 }
 
 void EpubReaderActivity::renderIdle(const uint32_t generation) {
+  const GfxRenderer::PixelScope physical(renderer);
   const auto cancelled = [&] { return activityManager.idleRenderCancelled(generation); };
   // Every exit below names the condition it took. Without that, "the cache never hits"
   // is indistinguishable from "the build was cancelled", "the layout moved since the
@@ -3542,6 +3594,7 @@ void EpubReaderActivity::drawClippingHighlights(const Page& page, const int font
 }
 
 void EpubReaderActivity::renderStatusBar() const {
+  const GfxRenderer::PixelScope uiPixels(renderer, GfxRenderer::PixelSpace::Theme);
   const int currentPage = section ? section->currentPage + 1 : 1;
   const int pageCount = section ? section->estimatedTotalPages() : 1;
   const float bookProgress = bookProgressFor({currentPage - 1, pageCount}, true) * 100;
@@ -3891,6 +3944,7 @@ void EpubReaderActivity::closeOverlayToPage() {
 }
 
 void EpubReaderActivity::renderOverlay() {
+  const GfxRenderer::PixelScope uiPixels(renderer, GfxRenderer::PixelSpace::Theme);
   if (!epub || !section || !toolbarUi) return;
 
   ReaderToolbarUi::Model model;
@@ -3956,6 +4010,7 @@ void EpubReaderActivity::renderOverlay() {
 }
 
 void EpubReaderActivity::handleOverlayInput() {
+  const GfxRenderer::PixelScope uiPixels(renderer, GfxRenderer::PixelSpace::Theme);
   if (!toolbarUi) return;
 
   // A modal option picker over the panel owns all input while open.
@@ -4246,6 +4301,7 @@ void EpubReaderActivity::handleOverlayInput() {
 // The dialog draws over the current framebuffer without clearing; erasing it
 // on dismissal is the popup gate's restore in handleOverlayInput().
 void EpubReaderActivity::paintOverlayPopup() {
+  const GfxRenderer::PixelScope uiPixels(renderer, GfxRenderer::PixelSpace::Theme);
   RenderLock lock;
   settleOverlayRefresh();
   overlayPopup.render(renderer);

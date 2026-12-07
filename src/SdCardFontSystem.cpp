@@ -71,7 +71,7 @@ constexpr UiFontSize kUiFontSizes[] = {
     {UI_10_FONT_ID, 10, CJK_UI_10_FONT_ID},
     {UI_12_FONT_ID, 12, CJK_UI_12_FONT_ID},
 #endif
-#if FREEINK_DEVICE_READPICO
+#if FREEINK_DEVICE_READPICO || FREEINK_DEVICE_METALIO_EINK4_PLUS
 #ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
     {READER_STATUS_FONT_ID, 12, CJK_UI_12_FONT_ID}, {READER_ESTIMATE_FONT_ID, 14, CJK_UI_14_FONT_ID},
 #else
@@ -79,7 +79,7 @@ constexpr UiFontSize kUiFontSizes[] = {
 #endif
 #endif
 };
-#if FREEINK_DEVICE_READPICO
+#if FREEINK_DEVICE_READPICO || FREEINK_DEVICE_METALIO_EINK4_PLUS
 // Read Pico's 4.7" 1216x684 panel is ~300 PPI, roughly double the other targets'
 // density, so the shared 8/10/12 pt UI sizes render about half as large on the glass
 // and read as too small. These replace the table's point sizes on this device only;
@@ -298,7 +298,7 @@ void SdCardFontSystem::setupUiFallbacks(GfxRenderer& renderer) {
   if (!family) return;
 
   renderer.clearPreferredFonts();
-#if !FREEINK_DEVICE_READPICO
+#if !(FREEINK_DEVICE_READPICO || FREEINK_DEVICE_METALIO_EINK4_PLUS)
   // Probe the reader face before loading additional UI sizes.
   const auto readerIt = renderer.getFontMap().find(manager_.getFontId(familyName));
   if (readerIt == renderer.getFontMap().end()) return;
@@ -349,7 +349,7 @@ void SdCardFontSystem::setupUiFallbacks(GfxRenderer& renderer) {
 
   for (size_t i = 0; i < std::size(kUiFontSizes); ++i) {
     const auto& ui = kUiFontSizes[i];
-#if FREEINK_DEVICE_READPICO
+#if FREEINK_DEVICE_READPICO || FREEINK_DEVICE_METALIO_EINK4_PLUS
     const uint8_t pointSize = kReadPicoUiPointSizes[i];
 #else
     const uint8_t pointSize = ui.pointSize;
@@ -364,7 +364,7 @@ void SdCardFontSystem::setupUiFallbacks(GfxRenderer& renderer) {
         continue;
       }
 #endif
-#if FREEINK_DEVICE_READPICO
+#if FREEINK_DEVICE_READPICO || FREEINK_DEVICE_METALIO_EINK4_PLUS
       // Read Pico renders its whole UI in the selected reading family at the enlarged
       // sizes above, so the SD face has to BE this id, not merely a per-glyph fallback.
       // A fallback-only mapping left pure-ASCII runs resolving to the built-in face
@@ -532,6 +532,7 @@ void SdCardFontSystem::freeTtfSources() {
 }
 
 bool SdCardFontSystem::loadTtfVariant(const uint8_t pointSize, const int fontId) {
+  if (!ttf_) return false;
   for (auto& variant : ttfVariants_) {
     if (variant.fontId == fontId) {
       variant.lastUse = ++variantClock_;
@@ -550,9 +551,9 @@ bool SdCardFontSystem::loadTtfVariant(const uint8_t pointSize, const int fontId)
     LOG_ERR("SDFS", "OOM: TtfEpdFont variant @%upt", pointSize);
     return false;
   }
-  // Variants carry headings and inline runs, so a modest cache covers them.
-  addTtfSources(*font);
-  if (!font->load(pointSize, /*twoBit=*/true, /*glyphCacheBytes=*/64 * 1024, /*maxGlyphs=*/512)) return false;
+  // Variants carry headings and inline runs, sharing ttf_'s FreeType faces.
+  if (!font->loadVariantOf(*ttf_, pointSize, /*twoBit=*/true, /*glyphCacheBytes=*/64 * 1024, /*maxGlyphs=*/512))
+    return false;
   font->build(" ");
   renderer_->insertFont(fontId, font->family());
   renderer_->registerTtfFont(fontId, font.get());
@@ -698,15 +699,9 @@ void SdCardFontSystem::addTtfSources(TtfEpdFont& font) {
 }
 
 void SdCardFontSystem::setupTtfUiFallbacks(GfxRenderer& renderer) {
-  if (ttfFamily_.empty()) return;
-  // Small caches: UI strings (titles/rows) are short. Each UI family is 4-style
-  // but LAZY, so only the regular face is ever built for UI text — the bold/
-  // italic faces cost nothing. All faces share the reader's sources (streamed
-  // handles or resident bytes), so no extra copy of any font file.
-  // Each fallback instance carries its own FreeType face and lazy glyph
-  // arena. Without PSRAM those compete with the reader's section build for
-  // internal DRAM, and the build must win: below this floor, skip the
-  // fallback (built-in bitmap UI fonts keep covering Latin UI text).
+  if (!ttf_ || ttfFamily_.empty()) return;
+  // Sized UI variants borrow the reader's FT faces but retain their own lazy
+  // glyph caches. Keep the local internal-heap floor if PSRAM is unavailable.
   static constexpr size_t kUiFallbackMinInternalHeap = 160 * 1024;
 #ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
   ttfUi_.reserve(std::size(kUiFontSizes));
@@ -734,8 +729,8 @@ void SdCardFontSystem::setupTtfUiFallbacks(GfxRenderer& renderer) {
       LOG_ERR("SDFS", "OOM: TtfEpdFont for UI fallback @%upt", ui.pointSize);
       continue;  // built-in bitmap UI fonts keep covering this size
     }
-    addTtfSources(*f);
-    const bool ok = f->load(ui.pointSize, /*twoBit=*/true, /*glyphCacheBytes=*/16 * 1024, /*maxGlyphs=*/384);
+    const bool ok =
+        f->loadVariantOf(*ttf_, ui.pointSize, /*twoBit=*/true, /*glyphCacheBytes=*/16 * 1024, /*maxGlyphs=*/384);
     if (!ok) continue;
     LOG_DBG("SDFS", "TTF UI fallback @%upt loaded (heap free %u)", ui.pointSize, (unsigned)ESP.getFreeHeap());
     // Distinct id from the reader-size font: a UI size can equal the reader size

@@ -14,7 +14,7 @@
 - **Highlights and clippings**: select EPUB text with buttons or touch, look up words and phrases, save highlighted excerpts, and optionally sync clippings through a compatible CrossPoint Sync server. [Clippings guide](./USER_GUIDE.md#53-clippings-and-highlights).
 - **Bluetooth page turners**: connect and map tap/hold actions under **Settings → Connectivity → Bluetooth Page Turner** for pages, chapters, reader menus, and clipping selection.
 - **SD-card plugins**: enable **Settings → Connectivity → Plugins**, then open **Home → Plugins**. Install optional Plugin Hub manually or over Wi-Fi when selected; existing sideloaded plugins remain usable. Browser-side plugin JavaScript runs while its browser page stays open. [Plugin guide](./docs/sd-plugins.md).
-- **Wireless workflows**: browser file transfer and settings, Calibre wireless, OPDS downloads, WebDAV, and device OTA updates.
+- **Wireless workflows**: browser file transfer and settings, Calibre wireless, OPDS downloads, WebDAV, and device OTA updates. Open **File Transfer → OPDS Browser** in any theme; hold Back for one second and release in a catalog to return to the main menu.
 - **Apps**: lightweight games and tools including Sudoku, Gomoku, Chinese Chess, Minesweeper, 2048, Electronic Woodfish, and Ugly Avatar. [Apps guide](./src/activities/apps/README.md).
 - **AirPage**: scan to upload content, then display BMP/JPEG images with manual refresh or foreground live delivery; images can become a sleep screen. [Usage and network behavior](./src/activities/apps/README.md#airpage).
 - **WeRead**: QR login, bookshelf browsing, EPUB downloads for offline reading, and progress sync. Available in the China content profile. [WeRead guide (Chinese)](./src/activities/apps/weread/README.md).
@@ -35,9 +35,10 @@
 | Murphy M4 | ESP32-S3 | Nightly |
 | Waveshare ePaper 3.97 | ESP32-S3 | Nightly |
 | [Metalio E-Ink 4](./docs/engineering/metalio-eink4.md) | ESP32-S3 | Stable, Nightly |
+| [Metalio E-Ink4 Plus](./docs/engineering/metalio-eink4-plus.md) | ESP32-S31 | Nightly |
 | [Read Pico (小纸 Pico)](./docs/engineering/read-pico.md) | ESP32-S3 | Nightly |
 
-Stable publishes only X3/X4, Sticky, X4 Pro and Metalio E-Ink 4. All nine targets publish Nightly. Local Stable build modes do not grant release eligibility; availability follows the selected regional catalog. This configuration does not establish hardware acceptance. Each S3 target needs its own image. X4 Classic (`x4c`), [LilyGo T5 S3 4.7 PRO/Lite](./docs/engineering/lilygo-t5s3.md) (`lilygo_t5s3`), and BOOX Picco (`picco`) remain development-only. See [device variants](./docs/engineering/device-variants.md) for target-specific limitations.
+Stable publishes only X3/X4, Sticky, X4 Pro and Metalio E-Ink 4. Ten targets publish Nightly. Local Stable build modes do not grant release eligibility; availability follows the selected regional catalog. This configuration does not establish hardware acceptance. Each S3 and S31 target needs its own image. X4 Classic (`x4c`), [LilyGo T5 S3 4.7 PRO/Lite](./docs/engineering/lilygo-t5s3.md) (`lilygo_t5s3`), and BOOX Picco (`picco`) remain development-only. See [device variants](./docs/engineering/device-variants.md) for target-specific limitations.
 
 Use [Stable](https://github.com/0x1abin/crossmux/releases/tag/stable) for formal releases, or [Nightly](https://github.com/0x1abin/crossmux/releases/tag/nightly) for development builds. Both channels use the same package rules, with separate eligible target sets. The [target table](./scripts/nightly_targets.py) defines channels and artifact names; [release architecture](./docs/engineering/firmware-release.md) explains packaging and OTA. Current source version and build environments live in [platformio.ini](./platformio.ini).
 
@@ -84,7 +85,7 @@ pio run -e gh_release
 pio run -e gh_release -t upload
 ```
 
-The application binary is `.pio/build/<environment>/firmware.bin`. The committed configuration has 36 build entries: local Dev, Stable and Nightly modes for nine hardware targets, three development-only boards and six simulators. Only the four targets listed above are eligible for Stable publication. Versions and Git hashes are generated automatically: Stable `<base>`, Nightly `<base>-rc+<sha7>`, Dev `<base>-dev-<branch>-<sha7>`. For other boards, see [build-system.md](./docs/engineering/build-system.md).
+The application binary is `.pio/build/<environment>/firmware.bin`. Versions and Git hashes are generated automatically: Stable `<base>`, Nightly `<base>-rc+<sha7>`, Dev `<base>-dev-<branch>-<sha7>`. For build environments, see [build-system.md](./docs/engineering/build-system.md).
 
 For X4 Pro and Metalio E-Ink 4:
 
@@ -101,6 +102,14 @@ pio run -e metalio_eink4_nightly
 ```
 
 The Stable ZIPs are `crossmux-<version>-x4pro.zip` and `crossmux-<version>-metalio-eink4.zip`. First installation also requires the matching bootloader and partition layout; use the complete installation package and the device guide.
+
+For Metalio E-Ink4-Plus (ESP32-S31), use PlatformIO Core 6.2+ and its isolated Arduino 4 / ESP-IDF 6.1 toolchain:
+
+```sh
+PLATFORMIO_CORE_DIR=/tmp/crossmux-s31-pio PLATFORMIO_BUILD_DIR=.pio/build-s31 pio run -e metalio_eink4_plus
+```
+
+Use `metalio_eink4_plus_nightly` for the Nightly build. See the [device guide](./docs/engineering/metalio-eink4-plus.md) for the first-install backup and verification.
 
 For Read Pico (小纸 Pico):
 

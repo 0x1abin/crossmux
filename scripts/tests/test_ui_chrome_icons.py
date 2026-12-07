@@ -236,7 +236,9 @@ int main() {
         layout_source = (ROOT / 'src/components/UITheme.cpp').read_text()
         run_cpp(r'''
 #include <algorithm>
+#include <array>
 #include <cassert>
+#include <cmath>
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
@@ -268,8 +270,14 @@ struct Glyph { int top=0,height=0; };
 struct Font { const Glyph* getGlyph(char,int) const {return nullptr;} };
 namespace BoardConfig {
 struct { int statusBarOffsetY=0,bottomCornerRadius=0,cornerRadius=0; } ACTIVE;
+constexpr bool isEegoA4() {return false;}
 }
 struct GfxRenderer {
+ enum Orientation { Portrait, LandscapeClockwise, PortraitInverted, LandscapeCounterClockwise };
+ Orientation orientation=Portrait;
+ Orientation getOrientation() const {return orientation;}
+ bool isScalingUi() const {return false;}
+ std::array<int,2> getAsciiTextInkY(int,const char*) const {return {};}
  const std::map<int,Font>& getFontMap() const {static const std::map<int,Font> fonts;return fonts;}
  int getFontAscenderSize(int) const {return 34;}
  int width=684,height=1216,top=5,right=5,bottom=8,left=5;
@@ -340,17 +348,19 @@ void drawBluetoothStatusIcon(const GfxRenderer& r,int x,int y) {drawBookmarkStat
 int main() {
  for (auto size : {Rect{0,0,684,1216},Rect{0,0,600,1000}})
  for (bool inx : {false,true})
- for (int orientation=0;orientation<4;++orientation) for (bool percent : {false,true})
+ for (auto orientation : {GfxRenderer::Portrait,GfxRenderer::LandscapeClockwise,
+                          GfxRenderer::PortraitInverted,GfxRenderer::LandscapeCounterClockwise})
+ for (bool percent : {false,true})
  for (int clock : {CrossPointSettings::STATUS_BAR_CLOCK_HIDE,CrossPointSettings::STATUS_BAR_CLOCK_LEFT,
                    CrossPointSettings::STATUS_BAR_CLOCK_RIGHT}) for(bool markers : {false,true})
  for(int footerLineHeight : {26,34,42}) {
-   GfxRenderer r; UITheme::inx=inx;
+   GfxRenderer r; UITheme::inx=inx;r.orientation=orientation;
    r.footerLineHeight=footerLineHeight;
    r.width=size.width;r.height=size.height;
    if (orientation%2) {r.width=size.height;r.height=size.width;}
-   if (orientation==1) {r.top=5;r.right=8;r.bottom=5;r.left=5;}
-   if (orientation==2) {r.top=8;r.right=5;r.bottom=5;r.left=5;}
-   if (orientation==3) {r.top=5;r.right=5;r.bottom=5;r.left=8;}
+   if (orientation==GfxRenderer::LandscapeClockwise) {r.top=5;r.right=8;r.bottom=5;r.left=5;}
+   if (orientation==GfxRenderer::PortraitInverted) {r.top=8;r.right=5;r.bottom=5;r.left=5;}
+   if (orientation==GfxRenderer::LandscapeCounterClockwise) {r.top=5;r.right=5;r.bottom=5;r.left=8;}
    SETTINGS.spec.showBatteryPercent=percent;SETTINGS.spec.clockMode=clock;bleinput::connected=markers;
    BaseTheme::drawStatusBar(r,100,65535,65535,std::string(200,'L'),0,0,false,markers,true);
    assert(!r.texts.empty());
@@ -361,6 +371,7 @@ int main() {
 
     def test_reader_content_reclaims_footer_padding_without_moving_text(self):
         layout_source = (ROOT / 'src/components/UITheme.cpp').read_text()
+        renderer_header = (ROOT / 'lib/GfxRenderer/GfxRenderer.h').read_text()
         reader_source = (ROOT / 'src/activities/reader/EpubReaderActivity.cpp').read_text()
         render = method(reader_source, 'void EpubReaderActivity::renderBook(')
         start = render.index('  int orientedMarginTop, orientedMarginRight, orientedMarginBottom, orientedMarginLeft;')
@@ -370,7 +381,7 @@ int main() {
 #include <cassert>
 #include <cstdint>
 #include <initializer_list>
-constexpr int READER_STATUS_FONT_ID=1, SMALL_FONT_ID=2;
+enum { READER_STATUS_FONT_ID=1, SMALL_FONT_ID=2 };
 struct BaseTheme { static constexpr int STATUS_NUMERIC_FONT_ID=3; };
 struct Metrics { int statusBarVerticalMargin=UiHighDpiProfile::enabled?48:19, progressBarMarginTop=1; };
 using ThemeMetrics=Metrics;
@@ -387,10 +398,16 @@ struct Settings {
 struct GfxRenderer {
  int width=684,height=1216,top=5,right=5,bottom=8,left=5;
  int textHeight=34, numericHeight=34;
+ bool proportional=false;
+ bool usesProportionalUi() const {return proportional;}
+''' + method(renderer_header, 'static constexpr int scaledUiEdge(') + '\n' + method(
+    renderer_header, 'int toNativeUiLength(') + r'''
  int getLineHeight(int font) const {return font==BaseTheme::STATUS_NUMERIC_FONT_ID?numericHeight:textHeight;}
  void getOrientedViewableTRBL(int* t,int* r,int* b,int* l) const {*t=top;*r=right;*b=bottom;*l=left;}
 };
 struct UITheme {
+ inline static bool inx=false;
+ bool hasMainTabs() const {return inx;}
  static UITheme& getInstance() {static UITheme theme;return theme;}
  Metrics getMetrics() const {return {};}
  static int getStatusBarHeight();
@@ -403,11 +420,13 @@ int contentBottom(const GfxRenderer& renderer,bool automaticPageTurnActive) {
  return renderer.height-orientedMarginBottom;
 }
 int main() {
+ for (bool inx : {false,true})
  for (int orientation=0;orientation<4;++orientation)
  for (int textHeight : {26,34,42,48,56}) for (int numericHeight : {34,50})
  for (bool text : {false,true}) for (bool progress : {false,true})
  for (bool automatic : {false,true}) for (uint8_t margin : {0,25,100}) {
-   GfxRenderer r;
+   GfxRenderer r; UITheme::inx=inx;
+   r.proportional=UiHighDpiProfile::enabled && !inx;
    if(orientation%2) {r.width=1216;r.height=684;}
    if(orientation==1) {r.right=8;r.bottom=5;}
    if(orientation==2) {r.top=8;r.bottom=5;}
@@ -419,6 +438,11 @@ int main() {
    const int oldReserve=(text||automatic?lane:0)+bar;
    const int oldBottom=r.height-r.bottom-std::max<int>(margin,oldReserve);
    const int bottom=contentBottom(r,automatic);
+   if(!inx) {
+     const int nativeReserve=r.proportional?(3*oldReserve+1)/2:oldReserve;
+     assert(bottom==r.height-r.bottom-margin-nativeReserve);
+     continue;
+   }
    assert(bottom>=oldBottom);
    assert(bottom<=r.height-r.bottom-margin);
    if(!UiHighDpiProfile::enabled || !(text||automatic) || margin>=oldReserve)
