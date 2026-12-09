@@ -752,17 +752,21 @@ void SettingsActivity::toggleSetting(const SettingInfo& setting) {
         startActivityForResultWith<OpdsServerListActivity>(resultHandler);
         break;
       case SettingAction::Network: {
-        auto activity = makeUniqueNoThrow<WifiSelectionActivity>(renderer, mappedInput, false);
+        // Opening Wi-Fi settings is a network action: try the last successful
+        // saved network immediately instead of showing the scan list first.
+        auto activity = makeUniqueNoThrow<WifiSelectionActivity>(renderer, mappedInput, true);
         if (!activity) {
           LOG_ERR("SETTINGS", "OOM: WifiSelectionActivity");
           return;
         }
         startActivityForResult(std::move(activity), [](const ActivityResult&) {
           SETTINGS.saveToFile();
-          // Every other WiFi consumer hands the radio to a session it owns;
-          // these rows only save credentials, so nothing here would ever
-          // release the driver's heap. The scan alone brings it up, so tear
-          // down whether or not the user joined a network.
+          // A successful auto-connect is a live session: keep the association
+          // so the header can show it and the next network action reuses it.
+          // Deep sleep still tears the radio down.
+          if (WiFi.status() == WL_CONNECTED) return;
+          // Nothing joined: the scan brought the driver up, so release its
+          // heap the same way every other network screen does.
           if (WiFi.getMode() == WIFI_MODE_NULL) return;
           WiFi.disconnect(false);
           delay(30);

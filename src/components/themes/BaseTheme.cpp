@@ -37,6 +37,64 @@
 #include "images/Logo120.h"
 #include "util/TimeUtils.h"
 
+#if !defined(SIMULATOR)
+#include <WiFi.h>
+#endif
+
+namespace {
+
+constexpr int kWifiBarsWidth = 13;
+constexpr int kWifiGap = 8;
+
+int wifiSignalBars() {
+#if defined(SIMULATOR)
+  return 0;
+#else
+  if (WiFi.status() != WL_CONNECTED) return 0;
+  const int rssi = WiFi.RSSI();
+  if (rssi >= -60) return 3;
+  if (rssi >= -72) return 2;
+  return 1;
+#endif
+}
+
+int wifiIndicatorRightEdge(const GfxRenderer& renderer, const freeink::ui::Rect& band,
+                           const freeink::ui::HeaderStatusProps& status) {
+  int batteryReserve = status.battery.glyphWidth + 2;
+  if (status.battery.label) {
+    batteryReserve += status.battery.gap + renderer.getTextWidth(SMALL_FONT_ID, status.battery.label);
+  }
+  if (status.batteryLeft) {
+    return band.x + status.edgeInset + batteryReserve + kWifiGap + kWifiBarsWidth;
+  }
+  return band.right() - status.edgeInset - batteryReserve - kWifiGap;
+}
+
+// Three ascending bars next to the battery; one bar means "connected, weak"
+// and three means good signal. Bars are the only Wi-Fi chrome: they disappear
+// when the radio is not associated, so the strip stays quiet offline.
+void drawWifiIndicator(const GfxRenderer& renderer, const freeink::ui::Rect& band,
+                       const freeink::ui::HeaderStatusProps& status) {
+  const int bars = wifiSignalBars();
+  if (bars <= 0) return;
+  constexpr int barWidth = 3;
+  constexpr int barGap = 2;
+  const int startX = wifiIndicatorRightEdge(renderer, band, status) - kWifiBarsWidth;
+  // The battery glyph centers on the thin status strip, not the full header
+  // band. Center the tallest bar on that same line so the two read as one
+  // status cluster instead of the icon hanging under the title row.
+  const int stripH = status.stripHeight > 0 ? std::min<int>(band.height, status.stripHeight) : band.height;
+  const int centerY = band.y + stripH / 2;
+  const int baseline = centerY + 5;
+  const int maxHeight = std::max(1, 2 * (stripH / 2) - 2);
+  for (int i = 0; i < bars; ++i) {
+    const int height = std::min(4 + i * 3, maxHeight);
+    renderer.fillRect(startX + i * (barWidth + barGap), baseline - height + 1, barWidth, height, true);
+  }
+}
+
+}  // namespace
+
 freeink::ui::BitmapRef BaseTheme::checkboxIcon(const bool checked) {
   return freeink::ui::bitmapFromIcon(checked ? icon_checkbox_on_32 : icon_checkbox_off_32);
 }
@@ -619,6 +677,7 @@ void BaseTheme::drawHeaderStatus(const GfxRenderer& renderer, const Rect rect, c
   props.status.stripHeight = band.height;
   const GfxRenderer::ClipScope clip(renderer, band.x, band.y, band.width, band.height);
   fui::header(ui.frame, band, props);
+  drawWifiIndicator(renderer, band, props.status);
   if (!date || !*date) return;
 
   const auto& status = props.status;
@@ -630,6 +689,7 @@ void BaseTheme::drawHeaderStatus(const GfxRenderer& renderer, const Rect rect, c
   if (status.battery.label) {
     dateRight -= status.battery.gap + ui.target.measureText(text.font, status.battery.label, text).width;
   }
+  if (wifiSignalBars() > 0) dateRight -= kWifiBarsWidth + kWifiGap;
   if (dateRight <= left) return;
   const auto ink = ui.target.inkBounds(text.font, date, text);
   const int y = band.y + (band.height - ink.height) / 2 - ink.y;
@@ -757,6 +817,14 @@ void BaseTheme::drawHeaderWithStyle(const GfxRenderer& renderer, Rect rect, cons
   // Battery + clock chrome and their title reserves live in the FreeInkUI
   // header component; this only fills the values from settings and metrics.
   applyHeaderStatus(renderer, props, upstreamStyle);
+  if (wifiSignalBars() > 0) {
+    const int reserve = kWifiBarsWidth + kWifiGap;
+    if (props.status.batteryLeft) {
+      props.leftReserve = static_cast<int16_t>(props.leftReserve + reserve);
+    } else {
+      props.rightReserve = static_cast<int16_t>(props.rightReserve + reserve);
+    }
+  }
   const fui::Rect band = headerBand(renderer,
                                     fui::Rect{static_cast<int16_t>(rect.x), static_cast<int16_t>(rect.y),
                                               static_cast<int16_t>(rect.width), static_cast<int16_t>(rect.height)},
@@ -794,6 +862,7 @@ void BaseTheme::drawHeaderWithStyle(const GfxRenderer& renderer, Rect rect, cons
     props.styles.normal.borderWidth = tokens.headerUnderline;
   }
   fui::header(ui.frame, band, props);
+  drawWifiIndicator(renderer, band, props.status);
 }
 
 void BaseTheme::drawMainTabBar(const GfxRenderer&, Rect, MainTab) const {}
