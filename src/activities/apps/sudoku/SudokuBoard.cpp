@@ -31,6 +31,9 @@ bool SudokuBoard::placeDigit(uint8_t r, uint8_t c, uint8_t d) {
   if (fixed[i] != 0) return false;
   user[i] = d;   // d may be 0 (effectively erase)
   notes[i] = 0;  // any digit-place clears notes
+  if (d >= 1 && d <= 9) {
+    clearPeerNotes(r, c, d);
+  }
   return true;
 }
 
@@ -51,6 +54,24 @@ void SudokuBoard::toggleNote(uint8_t r, uint8_t c, uint8_t d) {
 bool SudokuBoard::hasNote(uint8_t r, uint8_t c, uint8_t d) const {
   if (d < 1 || d > 9) return false;
   return (notes[idx(r, c)] & static_cast<uint16_t>(1u << d)) != 0;
+}
+
+void SudokuBoard::clearPeerNotes(uint8_t r, uint8_t c, uint8_t d) {
+  if (d < 1 || d > 9) return;
+  const uint16_t mask = static_cast<uint16_t>(~(1u << d));
+  for (uint8_t cc = 0; cc < SIZE; cc++) {
+    notes[idx(r, cc)] &= mask;
+  }
+  for (uint8_t rr = 0; rr < SIZE; rr++) {
+    notes[idx(rr, c)] &= mask;
+  }
+  const uint8_t br = (r / 3) * 3;
+  const uint8_t bc = (c / 3) * 3;
+  for (uint8_t rr = br; rr < br + 3; rr++) {
+    for (uint8_t cc = bc; cc < bc + 3; cc++) {
+      notes[idx(rr, cc)] &= mask;
+    }
+  }
 }
 
 bool SudokuBoard::hasConflict(uint8_t r, uint8_t c, uint8_t d) const {
