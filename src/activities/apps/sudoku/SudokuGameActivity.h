@@ -50,9 +50,10 @@ class SudokuGameActivity final : public Activity {
   void renderWon();
   void drawTitleBar();
   void drawGrid(int x0, int y0);
+  void drawToolbar(int x0, int y0);
   void drawPalette(int x0, int y0);
   void drawFooter();
-  void drawNotes(int cellX, int cellY, int cellSize, uint16_t notesBitmap);
+  void drawNotes(int cellX, int cellY, int cellSize, uint16_t notesBitmap, bool invert);
 
   // Input
   void handleInputPlaying();
@@ -72,6 +73,7 @@ class SudokuGameActivity final : public Activity {
   void scheduleSave();
   void flushSave();
   void useHint();
+  void toggleNotesMode();
   void resetGame();
   void resumeFromMenu();  // state = Playing + reset timer base
   OptionPopup gameMenu;
@@ -83,10 +85,14 @@ class SudokuGameActivity final : public Activity {
   static constexpr int CELL_PX = 48;
   static constexpr int GRID_SIZE_PX = CELL_PX * 9;        // 432
   static constexpr int GRID_Y = TITLE_BAR_H + CONTENT_X;  // 60: gap below title bar matches left margin
+  static constexpr int TOOLBAR_GAP = 12;
+  static constexpr int TOOLBAR_Y = GRID_Y + GRID_SIZE_PX + TOOLBAR_GAP;  // 504
+  static constexpr int TOOLBAR_H = 36;
+  static constexpr int TOOLBAR_BTN_W = 148;
   static constexpr int PALETTE_CELL_W = 80;
-  static constexpr int PALETTE_CELL_H = PALETTE_CELL_W;  // square palette cells
+  static constexpr int PALETTE_CELL_H = 72;
   static constexpr int PALETTE_GAP = 8;
   static constexpr int PALETTE_W = PALETTE_CELL_W * 5 + PALETTE_GAP * 4;  // 432
-  static constexpr int PALETTE_H = PALETTE_CELL_H * 2 + PALETTE_GAP;      // 168
-  static constexpr int PALETTE_Y = GRID_Y + GRID_SIZE_PX + CONTENT_X;     // 516: gap below grid matches left margin
+  static constexpr int PALETTE_H = PALETTE_CELL_H * 2 + PALETTE_GAP;      // 152
+  static constexpr int PALETTE_Y = TOOLBAR_Y + TOOLBAR_H + TOOLBAR_GAP;     // 552
 };

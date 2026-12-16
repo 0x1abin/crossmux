@@ -154,8 +154,7 @@ void SudokuGameActivity::runMenuItem(uint8_t i) {
       resumeFromMenu();
       return;
     case 1:  // Toggle notes mode
-      notesMode = !notesMode;
-      scheduleSave();
+      toggleNotesMode();
       resumeFromMenu();
       return;
     case 2:  // Use hint
@@ -182,6 +181,11 @@ void SudokuGameActivity::runMenuItem(uint8_t i) {
   }
 }
 
+void SudokuGameActivity::toggleNotesMode() {
+  notesMode = !notesMode;
+  scheduleSave();
+}
+
 void SudokuGameActivity::useHint() {
   if (hintsLeft == 0) return;
   uint8_t candidates[81];
@@ -194,8 +198,7 @@ void SudokuGameActivity::useHint() {
   if (n == 0) return;
   const int pick = static_cast<int>(esp_random() % static_cast<uint32_t>(n));
   const uint8_t i = candidates[pick];
-  board.user[i] = board.solution[i];
-  board.notes[i] = 0;
+  board.placeDigit(i / SudokuBoard::SIZE, i % SudokuBoard::SIZE, board.solution[i]);
   hintsLeft--;
   scheduleSave();
 }
@@ -229,6 +232,14 @@ void SudokuGameActivity::handleInputPlaying() {
       return true;
     }
 
+    if (x >= gridX && x < gridX + TOOLBAR_BTN_W && y >= TOOLBAR_Y && y < TOOLBAR_Y + TOOLBAR_H) {
+      if (activate) {
+        toggleNotesMode();
+        requestUpdate();
+      }
+      return true;
+    }
+
     const int relativeX = x - paletteX;
     const int relativeY = y - PALETTE_Y;
     if (relativeX < 0 || relativeY < 0) return false;
@@ -246,6 +257,13 @@ void SudokuGameActivity::handleInputPlaying() {
   };
   if (mappedInput.wasScreenTouchDown(touchX, touchY) && updateTouchFocus(touchX, touchY, false)) return;
   if (mappedInput.wasScreenTapped(touchX, touchY) && updateTouchFocus(touchX, touchY, true)) return;
+
+  if (mappedInput.wasReleased(MappedInputManager::Button::PageForward) ||
+      mappedInput.wasReleased(MappedInputManager::Button::PageBack)) {
+    toggleNotesMode();
+    requestUpdate();
+    return;
+  }
 
   if (focus == Focus::Grid) {
     if (mappedInput.wasPressed(MappedInputManager::Button::Up)) {
@@ -444,6 +462,7 @@ void SudokuGameActivity::renderPlaying() {
   drawTitleBar();
   const int screenWidth = renderer.getScreenWidth();
   drawGrid((screenWidth - GRID_SIZE_PX) / 2, GRID_Y);
+  drawToolbar((screenWidth - GRID_SIZE_PX) / 2, TOOLBAR_Y);
   drawPalette((screenWidth - PALETTE_W) / 2, PALETTE_Y);
   drawFooter();
 }
@@ -489,6 +508,9 @@ void SudokuGameActivity::drawGrid(int x0, int y0) {
   // 2. Cursor cell: filled black if Grid focused, hollow border if Palette focused.
   if (focus == Focus::Grid) {
     renderer.fillRect(x0 + cursorC * cell, y0 + cursorR * cell, cell, cell, true);
+    if (notesMode) {
+      renderer.drawRect(x0 + cursorC * cell + 2, y0 + cursorR * cell + 2, cell - 4, cell - 4, false);
+    }
   } else {
     renderer.drawRect(x0 + cursorC * cell, y0 + cursorR * cell, cell, cell, 2, true);
   }
@@ -502,10 +524,12 @@ void SudokuGameActivity::drawGrid(int x0, int y0) {
     renderer.fillRect(x0 + i * cell, y0, lw, total + 1, true);
   }
 
-  // 4. Same-value highlight when Palette focused.
+  // 4. Same-value highlight (active in Palette focus or on filled Grid cursor).
   uint8_t selDigit = 0;
   if (focus == Focus::Palette && paletteIdx < 9) {
     selDigit = static_cast<uint8_t>(paletteIdx + 1);
+  } else if (focus == Focus::Grid) {
+    selDigit = board.getValue(cursorR, cursorC);
   }
 
   // 5. Digits, notes, error marks.
@@ -538,13 +562,13 @@ void SudokuGameActivity::drawGrid(int x0, int y0) {
           renderer.drawLine(mx + 5, my, mx, my + 5, true);
         }
       } else if (board.notes[SudokuBoard::idx(r, c)] != 0) {
-        drawNotes(x0 + c * cell, y0 + r * cell, cell, board.notes[SudokuBoard::idx(r, c)]);
+        drawNotes(x0 + c * cell, y0 + r * cell, cell, board.notes[SudokuBoard::idx(r, c)], isCursor);
       }
     }
   }
 }
 
-void SudokuGameActivity::drawNotes(int cellX, int cellY, int cellSize, uint16_t notesBitmap) {
+void SudokuGameActivity::drawNotes(int cellX, int cellY, int cellSize, uint16_t notesBitmap, bool invert) {
   const int sub = cellSize / 3;
   const int textH = renderer.getTextHeight(kNotesFont);
   for (int d = 1; d <= 9; d++) {
@@ -554,8 +578,30 @@ void SudokuGameActivity::drawNotes(int cellX, int cellY, int cellSize, uint16_t 
     const int sy = cellY + (k / 3) * sub;
     const char buf[2] = {static_cast<char>('0' + d), 0};
     const int tw = renderer.getTextWidth(kNotesFont, buf);
-    renderer.drawText(kNotesFont, sx + (sub - tw) / 2, sy + gameCenterY(sub, textH), buf, true);
+    renderer.drawText(kNotesFont, sx + (sub - tw) / 2, sy + gameCenterY(sub, textH), buf, !invert);
   }
+}
+
+void SudokuGameActivity::drawToolbar(int x0, int y0) {
+  // Left: Notes mode toggle pill.
+  if (notesMode) {
+    renderer.fillRect(x0, y0, TOOLBAR_BTN_W, TOOLBAR_H, true);
+  } else {
+    renderer.drawRect(x0, y0, TOOLBAR_BTN_W, TOOLBAR_H, true);
+  }
+  const char* modeLabel = notesMode ? tr(STR_SUDOKU_MODE_NOTES) : tr(STR_SUDOKU_MODE_NORMAL);
+  const EpdFontFamily::Style modeStyle = notesMode ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
+  const int modeW = renderer.getTextWidth(kStatusFont, modeLabel, modeStyle);
+  const int textH = renderer.getTextHeight(kStatusFont);
+  renderer.drawText(kStatusFont, x0 + (TOOLBAR_BTN_W - modeW) / 2, y0 + gameCenterY(TOOLBAR_H, textH), modeLabel,
+                    !notesMode, modeStyle);
+
+  // Right: Board progress and remaining hints.
+  char info[32];
+  snprintf(info, sizeof(info), "%u/81 · %u", static_cast<unsigned>(board.countFilled()),
+           static_cast<unsigned>(hintsLeft));
+  const int infoW = renderer.getTextWidth(kStatusFont, info);
+  renderer.drawText(kStatusFont, x0 + GRID_SIZE_PX - infoW, y0 + gameCenterY(TOOLBAR_H, textH), info, true);
 }
 
 void SudokuGameActivity::drawPalette(int x0, int y0) {
@@ -582,6 +628,15 @@ void SudokuGameActivity::drawPalette(int x0, int y0) {
     const int tw = renderer.getTextWidth(kBigDigitFont, buf);
     renderer.drawText(kBigDigitFont, cx + (PALETTE_CELL_W - tw) / 2, cy + gameCenterY(PALETTE_CELL_H, textH), buf,
                       !isSelected);
+
+    if (i < 9) {
+      const uint8_t d = static_cast<uint8_t>(i + 1);
+      if (notesMode && board.hasNote(cursorR, cursorC, d)) {
+        renderer.fillRect(cx + PALETTE_CELL_W - 12, cy + 8, 5, 5, !isSelected);
+      } else if (!notesMode && board.countRemaining(d) == 0) {
+        renderer.fillRect(cx + 22, cy + PALETTE_CELL_H - 10, PALETTE_CELL_W - 44, 2, !isSelected);
+      }
+    }
   }
 }
 

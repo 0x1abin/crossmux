@@ -23,10 +23,11 @@ class SudokuBoard {
   bool isFixed(uint8_t r, uint8_t c) const;
   bool isEmpty(uint8_t r, uint8_t c) const;
   uint8_t getValue(uint8_t r, uint8_t c) const;      // fixed first, else user
-  bool placeDigit(uint8_t r, uint8_t c, uint8_t d);  // returns true on write; clears notes
+  bool placeDigit(uint8_t r, uint8_t c, uint8_t d);  // returns true on write; clears cell & peer notes
   void erase(uint8_t r, uint8_t c);
   void toggleNote(uint8_t r, uint8_t c, uint8_t d);
   bool hasNote(uint8_t r, uint8_t c, uint8_t d) const;
+  void clearPeerNotes(uint8_t r, uint8_t c, uint8_t d);
 
   // d on board excluding cell (r,c) itself
   bool hasConflict(uint8_t r, uint8_t c, uint8_t d) const;
