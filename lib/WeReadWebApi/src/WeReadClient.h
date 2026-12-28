@@ -326,7 +326,7 @@ class Operation {
   void abortBrowseCache();
   Event fail(Error error);
   Event handleRequestError(Error error, Phase retryPhase);
-  Event retryChapterResponse();
+  Event retryChapterResponse(Error exhaustedError = Error::Unavailable);
   Event reauthenticateChapter();
   void requestSucceeded();
   void guardBookSession(const char* phase);

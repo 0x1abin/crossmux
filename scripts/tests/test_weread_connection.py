@@ -287,6 +287,65 @@ int main() {
             "WiFi.h": "#pragma once\nusing wifi_mode_t=int; constexpr int WIFI_MODE_STA=1, WL_CONNECTED=3;\ninline struct { int getMode() { return 1; } int status() { return 3; } } WiFi;\n",
         }, sources=[API / "WeReadHttpClient.cpp"], defines=["FREEINK_NET_WOLFSSL=1", "CROSSPOINT_VERSION=\"test\""])
 
+    def test_text_shard_recovery_is_bounded_and_preserves_local_errors(self):
+        source = (API / "WeReadClient.cpp").read_text()
+        header = (API / "WeReadClient.h").read_text()
+        step = method(source, "Operation::Event Operation::step(")
+        text = method(step, "case Phase::FetchText1:")
+        program = r'''
+#include <cassert>
+#include <cstdint>
+#include <string>
+#define LOG_INF(...) ((void)0)
+unsigned long millis() { return 100; }
+constexpr unsigned long kNetworkRetryBaseMs = 1000;
+''' + method(header, "enum class Error") + ";\nclass Operation { public:\n"
+        for name in ("Phase", "Event"):
+            program += method(header, "enum class " + name) + ";\n"
+        for name in ("static constexpr Event chapterResponseRetryEvent", "static constexpr Phase chapterResponseRetryPhase"):
+            program += method(header, name) + "\n"
+        program += r'''
+static constexpr uint8_t kMaxRequestAttempts = 3;
+uint8_t chapterResponseAttempts_ = 0, requestAttempt_ = 0;
+unsigned long nextActionAt_ = 0;
+char psvts_[16] = "old";
+std::string bookDir_;
+Phase phase_ = Phase::FetchText1;
+const std::string raw1 = "/shard1.part";
+Error first = Error::Ok, second = Error::Ok, error_ = Error::Ok;
+Error validateShard(const std::string& path) { return path == "/shard0.part" ? first : second; }
+Event fail(Error e) { error_ = e; phase_ = Phase::Failed; return Event::Failed; }
+Event retryChapterResponse(Error = Error::Unavailable);
+Event validateText()
+''' + method(text, "case WeReadProtocol::ChapterResponse::Content:").split("Content:", 1)[1] + r'''
+};
+'''
+        program += method(source, "Operation::Event Operation::retryChapterResponse") + r'''
+int main() {
+  using Phase = Operation::Phase; using Event = Operation::Event;
+  Operation transient;
+  transient.first = Error::Integrity;
+  assert(transient.validateText() == Event::None);
+  assert(transient.phase_ == Phase::FetchReader && !transient.psvts_[0] && transient.nextActionAt_ > millis());
+  transient.phase_ = Phase::FetchText1;
+  transient.first = Error::Ok;
+  assert(transient.validateText() == Event::None && transient.phase_ == Phase::DecodeText);
+  Operation persistent;
+  persistent.second = Error::Integrity;
+  for (int i = 0; i < 2; ++i) {
+    assert(persistent.validateText() == Event::None && persistent.phase_ == Phase::FetchReader);
+    persistent.phase_ = Phase::FetchText1;
+  }
+  assert(persistent.validateText() == Event::Failed && persistent.error_ == Error::Integrity);
+  for (Error error : {Error::SdCard, Error::OutOfMemory}) {
+    Operation local;
+    local.first = error;
+    assert(local.validateText() == Event::Failed && local.error_ == error && !local.chapterResponseAttempts_);
+  }
+}
+'''
+        run(program)
+
     def test_authentication_recovery_and_one_retry_limit(self):
         source = (API / "WeReadClient.cpp").read_text()
         header = (API / "WeReadClient.h").read_text()

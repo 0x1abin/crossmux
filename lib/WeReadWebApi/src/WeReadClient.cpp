@@ -1519,27 +1519,28 @@ bool smallFileIsEmptyObject(const std::string& path) {
   return file.read(body, size) == static_cast<int>(size) && WeReadProtocol::isEmptyJsonObject(body, size);
 }
 
-bool validateShard(const std::string& path) {
+Error validateShard(const std::string& path) {
   HalFile file;
-  if (!Storage.openFileForRead("WR", path, file) || file.fileSize64() <= 32) return false;
+  if (!Storage.openFileForRead("WR", path, file)) return Error::SdCard;
+  if (file.fileSize64() <= 32) return Error::Integrity;
   char expected[33] = {};
-  if (file.read(expected, 32) != 32) return false;
+  if (file.read(expected, 32) != 32) return Error::SdCard;
 
   MD5Builder md5;
   md5.begin();
   auto buffer = makeUniqueNoThrow<uint8_t[]>(kTransferBufferSize);
   if (!buffer) {
     LOG_ERR("WR", "OOM: %u-byte MD5 buffer", static_cast<unsigned>(kTransferBufferSize));
-    return false;
+    return Error::OutOfMemory;
   }
   while (file.available()) {
     const int got = file.read(buffer.get(), kTransferBufferSize);
-    if (got <= 0) return false;
+    if (got <= 0) return Error::SdCard;
     md5.add(buffer.get(), static_cast<size_t>(got));
   }
   md5.calculate();
   const String actual = md5.toString();
-  return WeReadProtocol::matchesMd5(expected, 32, actual.c_str(), actual.length());
+  return WeReadProtocol::matchesMd5(expected, 32, actual.c_str(), actual.length()) ? Error::Ok : Error::Integrity;
 }
 
 bool copyShardBody(const std::string& path, HalFile& output, bool& skipFirst, uint8_t* buffer,
@@ -2321,9 +2322,9 @@ Operation::Event Operation::handleRequestError(const Error error, const Phase re
   return fail(error);
 }
 
-Operation::Event Operation::retryChapterResponse() {
+Operation::Event Operation::retryChapterResponse(const Error exhaustedError) {
   const Event event = chapterResponseRetryEvent(++chapterResponseAttempts_);
-  if (event == Event::Failed) return fail(Error::Unavailable);
+  if (event == Event::Failed) return fail(exhaustedError);
   psvts_[0] = '\0';
   requestAttempt_ = 0;
   nextActionAt_ = millis() + kNetworkRetryBaseMs * chapterResponseAttempts_;
@@ -3672,7 +3673,7 @@ Operation::Event Operation::inspectPrimary() {
   if (prefix[0] == 'P' && prefix[1] == 'K' && prefix[2] == 3 && prefix[3] == 4) {
     return finishWholeBook(raw0);
   }
-  if (!validateShard(raw0)) return integrityFailure("shard");
+  if (validateShard(raw0) != Error::Ok) return integrityFailure("shard");
   phase_ = Phase::FetchEpub1;
   return Event::None;
 }
@@ -4215,10 +4216,15 @@ Operation::Event Operation::step(const WeReadStore::WorkCallback callback, void*
       requestSucceeded();
       guardBookSession("text validate");
       switch (WeReadProtocol::classifyChapterResponse(responseStatus_, smallFileIsEmptyObject(raw1))) {
-        case WeReadProtocol::ChapterResponse::Content:
-          if (!validateShard(bookDir_ + "/shard0.part") || !validateShard(raw1)) return fail(Error::Integrity);
+        case WeReadProtocol::ChapterResponse::Content: {
+          // A transient invalid response can occur mid-book. Retry the same chapter with both shards fresh.
+          Error validation = validateShard(bookDir_ + "/shard0.part");
+          if (validation == Error::Ok) validation = validateShard(raw1);
+          if (validation == Error::Integrity) return retryChapterResponse(validation);
+          if (validation != Error::Ok) return fail(validation);
           phase_ = Phase::DecodeText;
           return Event::None;
+        }
         case WeReadProtocol::ChapterResponse::AuthenticationRequired:
           return reauthenticateChapter();
         case WeReadProtocol::ChapterResponse::Retryable:
@@ -4255,7 +4261,8 @@ Operation::Event Operation::step(const WeReadStore::WorkCallback callback, void*
       guardBookSession("epub validate");
       switch (WeReadProtocol::classifyChapterResponse(responseStatus_, smallFileIsEmptyObject(raw3))) {
         case WeReadProtocol::ChapterResponse::Content:
-          if (!validateShard(bookDir_ + "/shard0.part") || !validateShard(raw1) || !validateShard(raw3)) {
+          if (validateShard(bookDir_ + "/shard0.part") != Error::Ok || validateShard(raw1) != Error::Ok ||
+              validateShard(raw3) != Error::Ok) {
             return fail(Error::Integrity);
           }
           phase_ = Phase::DecodeEpub;
